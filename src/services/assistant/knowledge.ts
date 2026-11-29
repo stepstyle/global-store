@@ -4,9 +4,11 @@
 //   1. DEFAULT_KNOWLEDGE (this file): facts the live site already publishes or enforces — address, phone/WhatsApp,
 //      delivery fees (read from the order Worker's own pricing table, the one checkout uses), payment methods, the
 //      returns rule, the volume discount. Nothing here is guessed.
-//   2. An owner-edited override (Firestore publicConfig/assistant, edited from the admin "المساعد" tab): services,
-//      their prices, working hours, FAQ. Until the owner fills a field it stays UNKNOWN and the assistant says so and
-//      sends the customer to WhatsApp — it never claims that a service exists or states a price on its own.
+//   2. An owner-edited override (Firestore publicConfig/assistant, edited from the admin "المساعد" tab): which services
+//      exist, working hours, FAQ. Until the owner fills a field it stays UNKNOWN and the assistant says so and sends
+//      the customer to WhatsApp — it never claims that a service exists on its own.
+// SERVICE PRICES: never stored, never shown (owner decision 2026-12-01). A price question gets SERVICE_PRICE_ANSWER and
+// WhatsApp; an old saved price field is dropped on read. Product and delivery prices are not affected (store data).
 // Pure module (no I/O). The override is validated by sanitizeKnowledgeOverride() before it is used or saved.
 import { AMMAN_AREA_PRICES, OUTSIDE_AMMAN_SHIPPING, FAST_DELIVERY_SURCHARGE, VOLUME_DISCOUNT_MIN_ITEMS_EXCLUSIVE, VOLUME_DISCOUNT_RATE } from '../../../workers/order-worker/src/pricing-config.js';
 import { STORE_PHONE_LOCAL, STORE_PHONE_INTL } from '../../config/contact.ts';
@@ -21,11 +23,12 @@ export interface ServiceInfo {
   nameAr: string;
   /** set by the owner only; 'unknown' = never claim it exists */
   available: Availability;
-  /** the owner's own price text ("5 قروش للورقة أبيض وأسود"); null = the library confirms the price before the job */
-  priceNote: string | null;
-  /** short owner note shown with the answer ("التجليد بياخد يوم") */
+  /** short owner note shown with the answer ("بنجلّد بالسبايرل والكعب الحراري") — never a price */
   note: string | null;
 }
+
+/** the only answer to "how much is the service?" (owner's wording, 2026-12-01) */
+export const SERVICE_PRICE_ANSWER = 'السعر حسب تفاصيل طلبك، تواصل معنا على واتساب ومنأكدلك السعر قبل التنفيذ.';
 
 export interface FaqEntry { q: string; a: string }
 
@@ -97,7 +100,7 @@ export const DEFAULT_KNOWLEDGE: StoreKnowledge = Object.freeze({
   payment: { cashOnDelivery: true, cliq: true },
   returns: { hours: 24, manufacturingDefectsOnly: true },
   volumeDiscount: { minItemsExclusive: VOLUME_DISCOUNT_MIN_ITEMS_EXCLUSIVE, rate: VOLUME_DISCOUNT_RATE },
-  services: Object.fromEntries(SERVICE_IDS.map((id) => [id, { id, nameAr: SERVICE_NAMES[id], available: 'unknown', priceNote: null, note: null }])) as Record<ServiceId, ServiceInfo>,
+  services: Object.fromEntries(SERVICE_IDS.map((id) => [id, { id, nameAr: SERVICE_NAMES[id], available: 'unknown', note: null }])) as Record<ServiceId, ServiceInfo>,
   printDelivery: 'unknown',
   dossiers: { available: 'unknown', note: null },
   faq: [],
@@ -111,7 +114,7 @@ export const MAX_FAQ = 20;
 /** the only shape the owner can save / the site will read */
 export interface KnowledgeOverride {
   hours?: string | null;
-  services?: Partial<Record<ServiceId, { available?: Availability; priceNote?: string | null; note?: string | null }>>;
+  services?: Partial<Record<ServiceId, { available?: Availability; note?: string | null }>>;
   printDelivery?: Availability;
   dossiers?: { available?: Availability; note?: string | null };
   faq?: FaqEntry[];
@@ -122,14 +125,19 @@ const AV: readonly Availability[] = ['yes', 'no', 'unknown'];
 /**
  * The document is PUBLIC (every visitor's browser reads it): no links, e-mail addresses or phone numbers in the owner's
  * text — the store's own phone / WhatsApp come from src/config/contact.ts only. Such text is refused (null), and the
- * admin tab tells the owner instead of saving it.
+ * admin tab tells the owner instead of saving it. No amounts of money either: service prices are never published
+ * (product and delivery prices come from the store data, not from this text).
  */
 export function rejectedReason(s: string): string | null {
   if (/https?:\/\/|www\.|[a-z0-9-]+\.(?:com|net|org|jo|me|io|ly)\b/i.test(s)) return 'رابط';
   if (/[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(s)) return 'بريد إلكتروني';
-  if (/(?:\+|00)?(?:\d[\s\-.]?){7,}/.test(s.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)))) return 'رقم هاتف أو رقم طويل';
+  const latin = s.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+  if (/(?:\+|00)?(?:\d[\s\-.]?){7,}/.test(latin)) return 'رقم هاتف أو رقم طويل';
+  if (PRICE_TEXT.test(latin)) return 'سعر';
   return null;
 }
+/** an amount of money or "free" ("5 قروش", "نص دينار", "2 JD", "ببلاش") */
+const PRICE_TEXT = /(?:\d|نص|ربع|خمس|عشر)[^\n]{0,12}?(?:قرش|قروش|فلس|فلوس|دينار|دنانير|ليره|ليرة|ليرات|jd|jod|د\.?\s?أ)|(?:^|\s)(?:قرش|قروش|فلس|دينار|دنانير|jd|jod)\s*\d|مجان|ببلاش|\bfree\b/iu;
 /** plain short text: no control chars, no markup, no links / e-mails / phone numbers, trimmed, capped */
 function cleanText(v: unknown, max = MAX_TEXT): string | null {
   if (typeof v !== 'string') return null;
@@ -152,9 +160,9 @@ export function sanitizeKnowledgeOverride(raw: unknown): KnowledgeOverride {
       const v = (r.services as Record<string, unknown>)[id];
       if (!v || typeof v !== 'object') continue;
       const x = v as Record<string, unknown>;
-      const e: { available?: Availability; priceNote?: string | null; note?: string | null } = {};
+      const e: { available?: Availability; note?: string | null } = {};
       const a = av(x.available); if (a) e.available = a;
-      if ('priceNote' in x) e.priceNote = cleanText(x.priceNote);
+      // an old 'priceNote' (or any other field) is ignored: service prices are never published
       if ('note' in x) e.note = cleanText(x.note);
       if (Object.keys(e).length) s[id] = e;
     }
@@ -179,9 +187,9 @@ export function mergeKnowledge(override: unknown, base: StoreKnowledge = DEFAULT
   const o = sanitizeKnowledgeOverride(override);
   const services = Object.fromEntries(SERVICE_IDS.map((id) => {
     const b = base.services[id]; const x = o.services?.[id] ?? {};
-    // a price or note only means something for a service the owner marked available
     const available = x.available ?? b.available;
-    return [id, { ...b, available, priceNote: available === 'yes' ? (x.priceNote !== undefined ? x.priceNote : b.priceNote) : null, note: x.note !== undefined ? x.note : b.note }];
+    // a note only means something for a service the owner marked available
+    return [id, { ...b, available, note: available === 'yes' ? (x.note !== undefined ? x.note : b.note) : null }];
   })) as Record<ServiceId, ServiceInfo>;
   return {
     ...base,
@@ -201,7 +209,6 @@ export function missingOwnerInfo(k: StoreKnowledge): string[] {
   for (const id of SERVICE_IDS) {
     const s = k.services[id];
     if (s.available === 'unknown') out.push(`هل تتوفر خدمة: ${s.nameAr}`);
-    else if (s.available === 'yes' && !s.priceNote) out.push(`سعر خدمة: ${s.nameAr}`);
   }
   if (k.printDelivery === 'unknown') out.push('هل توصلون الأوراق المطبوعة؟');
   if (k.dossiers.available === 'unknown') out.push('هل تبيع المكتبة دوسيات/ملازم/مكثفات؟');

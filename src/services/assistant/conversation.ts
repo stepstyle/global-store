@@ -24,6 +24,7 @@ import type { AgeRegistry } from '../discovery/ageRegistry.ts';
 import type { IntentProvider } from '../discovery/provider.ts';
 import type { DiscoveryIntent, DiscoveryResult, Recipient } from '../discovery/types.ts';
 import type { ServiceId, StoreKnowledge } from './knowledge.ts';
+import { SERVICE_PRICE_ANSWER } from './knowledge.ts';
 import { waLink, waText } from './whatsapp.ts';
 
 // ------------------------------------------------------------------ public types
@@ -367,27 +368,25 @@ function serviceReply(s: ServiceCtx, k: StoreKnowledge, opts: { deliveryAsked: b
       actions: [wa(k, 'استفسار على واتساب', 'بدي أستفسر عن خدمات الطباعة والتصوير.', [], null, false)] });
   }
   const name = serviceName(k, s.kind);
-  const info = s.kind === 'giftWrap' ? { available: 'unknown' as const, priceNote: null, note: null } : k.services[s.kind];
+  const info = s.kind === 'giftWrap' ? { available: 'unknown' as const, note: null } : k.services[s.kind];
   const lines: string[] = [];
   const notes: string[] = [];
   const first = s.introduced !== s.kind;
   if (first || opts.priceAsked) {
     if (info.available === 'yes') lines.push(`أكيد، عنا ${name}.`);
     else if (info.available === 'no') lines.push(`للأسف ${name} مش متوفرة عنا حاليًا.`);
-    else lines.push(`خدمة «${name}» مش مسجّلة عندي كخدمة مؤكدة، فما بقدر أأكدلك توفرها أو سعرها. المكتبة بتأكدلك على واتساب، والسعر بتأكده قبل التنفيذ.`);
+    else lines.push(`خدمة «${name}» مش مسجّلة عندي كخدمة مؤكدة، فما بقدر أأكدلك توفرها — المكتبة بتأكدلك على واتساب.`);
     if (info.available === 'yes' && info.note) notes.push(info.note);
     // "عندكم تغليف أو تجليد؟": answer the second finishing service too
     if (s.kind === 'lamination' || s.kind === 'binding') {
       for (const f of s.finishing.filter((x) => x !== s.kind)) {
         const o = k.services[f];
-        lines.push(o.available === 'yes' ? `وعنا كمان ${o.nameAr}${o.priceNote ? ` (${o.priceNote})` : ''}.` : o.available === 'no' ? `أما ${o.nameAr} فمش متوفرة حاليًا.` : `و«${o.nameAr}» كمان مش مؤكدة عندي — بتسألها بنفس رسالة الواتساب.`);
+        lines.push(o.available === 'yes' ? `وعنا كمان ${o.nameAr}.` : o.available === 'no' ? `أما ${o.nameAr} فمش متوفرة حاليًا.` : `و«${o.nameAr}» كمان مش مؤكدة عندي — بتسألها بنفس رسالة الواتساب.`);
       }
     }
   }
-  if (info.available !== 'no') {
-    if (info.available === 'yes' && info.priceNote) { if (first || opts.priceAsked) lines.push(`السعر حسب المكتبة: ${info.priceNote}. السعر النهائي بتأكده المكتبة قبل التنفيذ.`); }
-    else if ((first || opts.priceAsked) && info.available === 'yes') lines.push('السعر بتأكده المكتبة قبل التنفيذ.');
-  }
+  // service prices are never stated (owner decision): a price question always gets the same answer + WhatsApp
+  if (opts.priceAsked && info.available !== 'no') lines.push(SERVICE_PRICE_ANSWER);
   if (opts.deliveryAsked || s.fulfilment === 'delivery') {
     const push = (x: string) => (opts.deliveryAsked && first ? lines.unshift(x) : lines.push(x));
     if (k.printDelivery === 'yes') push('توصيل الأوراق المطبوعة متاح، والمكتبة بتأكدلك الرسوم والموعد.');
@@ -409,7 +408,8 @@ function serviceReply(s: ServiceCtx, k: StoreKnowledge, opts: { deliveryAsked: b
   if (first) notes.push('ما في إشي بيتأكد (التنفيذ أو الموعد أو التوصيل) إلا لما ترد عليك المكتبة.');
   const label = fileKinds ? 'إرسال الملف على واتساب' : info.available !== 'no' && (s.kind === 'copy' || s.kind === 'idCopy') ? 'استفسار عن التصوير على واتساب' : 'استفسار على واتساب';
   const subject = fileKinds ? `بدي ${name}، ورح أرفق الملف هون.` : `بدي أستفسر عن ${name}.`;
-  const actions = [wa(k, label, subject, summary.filter((x) => !x.startsWith('الخدمة')), info.available === 'yes' && info.priceNote ? null : 'بدي أعرف السعر قبل التنفيذ لو سمحت.')];
+  // the prepared message asks for the price; it never contains one
+  const actions = [wa(k, label, subject, summary.filter((x) => !x.startsWith('الخدمة')), info.available === 'no' ? null : 'ممكن تأكدولي السعر قبل التنفيذ؟')];
   return reply({ topic: 'service', text: lines.join('\n') || 'تمام 👍', notes, question, actions });
 }
 
@@ -424,13 +424,14 @@ function dossierReply(d: DossierCtx, ctx: AssistantContext): AssistantReply {
     return reply({ topic: 'dossier', text: `هاي اللي لقيته على الموقع ويطابق «${what}»:`, products: found, notes,
       actions: [wa(k, 'استفسار عن توفر دوسية', 'بدي أستفسر عن توفر:', details, null, false)] });
   }
-  const lines = [`ما عندي «${what}» مسجّلة على الموقع هلّق، فما بقدر أحكيلك إنها موجودة.`];
+  // not a product on the site: no availability and no price from the assistant — WhatsApp asks for both
+  const lines = [`ما عندي «${what}» مسجّلة على الموقع هلّق، فما بقدر أحكيلك إنها موجودة ولا كم سعرها — المكتبة بتأكدلك التوفر والسعر على واتساب.`];
   if (k.dossiers.available === 'yes' && k.dossiers.note) lines.push(k.dossiers.note);
   const next = (['subject', 'grade', 'semester'] as DossierSlot[]).find((s) => !d[s] && !d.asked.includes(s));
   if (next) lines.push('احكيلي كمان تفصيلة عشان أجهزلك رسالة الاستفسار:');
-  else lines.push('جهّزتلك رسالة واتساب فيها التفاصيل، والمكتبة بتأكدلك التوفر والسعر.');
+  else lines.push('جهّزتلك رسالة واتساب فيها التفاصيل.');
   return reply({ topic: 'dossier', text: lines.join('\n'), notes, question: next ? DOSSIER_Q[next] : null,
-    actions: [wa(k, 'استفسار عن توفر دوسية', 'بدي أستفسر إذا متوفر عندكم:', details.length ? details : ['دوسيات / ملازم'])] });
+    actions: [wa(k, 'استفسار عن توفر دوسية', 'بدي أستفسر عن توفر وسعر:', details.length ? details : ['دوسيات / ملازم'])] });
 }
 
 const DOSSIER_NAME_RE = /دوسي|ملزم|ملازم|مكثف|ملخص|اوراق عمل|اسئله وزاره|امتحانات/u;

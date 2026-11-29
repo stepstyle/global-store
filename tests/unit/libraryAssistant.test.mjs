@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { handleMessage, newSession, RESULT_LIMIT, GIFT_MIN_JOD } from '../../src/services/assistant/conversation.ts';
-import { DEFAULT_KNOWLEDGE, mergeKnowledge, sanitizeKnowledgeOverride, missingOwnerInfo, SERVICE_IDS } from '../../src/services/assistant/knowledge.ts';
+import { DEFAULT_KNOWLEDGE, mergeKnowledge, sanitizeKnowledgeOverride, missingOwnerInfo, SERVICE_IDS, SERVICE_PRICE_ANSWER } from '../../src/services/assistant/knowledge.ts';
 import { waLink, waText } from '../../src/services/assistant/whatsapp.ts';
 import { validateAgeRegistry } from '../../src/services/discovery/index.ts';
 import { toCatalogItem } from '../../src/services/discovery/catalog.ts';
@@ -139,18 +139,71 @@ test('10. «بتوصلوا الأوراق المطبوعة للبيت؟» -> pri
   assert.match(waTextOf(last), /بدي توصيل/);
 });
 
-test('11. «قديش سعر تصوير الورقة؟» with no registered price: no number invented, the library confirms', async () => {
+const MONEY = /\d+(?:\.\d+)?\s*(?:قرش|قروش|فلس|دينار|دنانير|د\.أ|jd|jod)|مجان|ببلاش/i;
+test('11. «قديش سعر تصوير الورقة؟»: the owner\'s sentence, no amount, WhatsApp asks for the price', async () => {
   const { last } = await chat(['قديش سعر تصوير الورقة؟']);
-  assert.match(last.text, /السعر بتأكده قبل التنفيذ/);
-  assert.doesNotMatch(last.text, /\d+\s*(?:قرش|قروش|فلس|دينار|د\.أ)/, 'no price stated');
-  assert.match(waTextOf(last), /بدي أعرف السعر قبل التنفيذ/);
+  assert.ok(last.text.includes(SERVICE_PRICE_ANSWER), last.text);
+  assert.doesNotMatch(last.text, MONEY, 'no price stated');
+  assert.match(waTextOf(last), /ممكن تأكدولي السعر قبل التنفيذ؟/);
+  assert.doesNotMatch(waTextOf(last), MONEY, 'no price in the WhatsApp message');
 });
 
-test('11b. once the owner confirms a service and its price, the assistant states exactly that', async () => {
-  const knowledge = mergeKnowledge({ services: { copy: { available: 'yes', priceNote: '5 قروش للورقة أبيض وأسود' } } });
-  const { last } = await chat(['قديش سعر تصوير الورقة؟'], { knowledge });
-  assert.match(last.text, /أكيد، عنا تصوير الأوراق/);
-  assert.match(last.text, /5 قروش للورقة أبيض وأسود/);
+test('11b. a service the owner confirmed: «أكيد، عنا…» and still NO price; an old saved price is never shown', async () => {
+  // a document saved before the decision, with price fields (old shape)
+  const knowledge = mergeKnowledge({ services: { copy: { available: 'yes', priceNote: '5 قروش للورقة أبيض وأسود', note: 'تصوير أبيض وأسود وملون' }, print: { available: 'yes', priceNote: '10 قروش' } } });
+  assert.ok(!('priceNote' in knowledge.services.copy), 'old price field dropped on read');
+  for (const q of ['قديش سعر تصوير الورقة؟', 'بكم الطباعة الملونة؟', 'كم حق تصوير 20 ورقة؟']) {
+    const { last } = await chat([q], { knowledge });
+    assert.match(last.text, /أكيد، عنا/, q);
+    assert.ok(last.text.includes(SERVICE_PRICE_ANSWER), q);
+    const all = `${last.text}\n${last.notes.join('\n')}\n${waTextOf(last)}`;
+    assert.doesNotMatch(all, MONEY, `${q}: no service price anywhere`);
+    assert.doesNotMatch(all, /5 قروش|10 قروش/, q);
+  }
+});
+
+test('price questions in every service and follow-up form: same answer, never an amount', async () => {
+  const k = mergeKnowledge({ services: Object.fromEntries(SERVICE_IDS.map((id) => [id, { available: 'yes' }])) });
+  const convs = [['قديش سعر الطباعة؟'], ['بدي أطبع PDF ملون 20 ورقة', 'وقديش السعر؟'], ['عندكم تجليد؟', 'بكم؟'], ['قديش تصوير الهوية؟'], ['بكم طباعة الصور؟'],
+    ['قديش التغليف؟'], ['كم سعر السكانر؟'], ['price of printing?']];
+  for (const conv of convs) {
+    for (const knowledge of [DEFAULT_KNOWLEDGE, k]) {
+      const { last } = await chat(conv, { knowledge });
+      assert.equal(last.topic, 'service', conv.join(' / '));
+      assert.ok(last.text.includes(SERVICE_PRICE_ANSWER), `${conv.join(' / ')} -> ${last.text}`);
+      assert.doesNotMatch(`${last.text}\n${waTextOf(last)}`, MONEY, conv.join(' / '));
+    }
+  }
+});
+
+test('product and delivery prices are NOT affected by the service-price rule', async () => {
+  const p = await chat(['دفاتر']);
+  assert.ok(p.last.products.length && p.last.products.every((x) => x.price > 0), 'real product prices still shown');
+  const d = await chat(['قديش التوصيل؟']);
+  assert.match(d.last.text, /داخل عمّان من \d/, 'delivery fees still stated from the Worker table');
+  assert.ok(!d.last.text.includes(SERVICE_PRICE_ANSWER));
+});
+
+test('dossier not on the site: availability and price via WhatsApp only; a listed dossier keeps its real price', async () => {
+  const { last } = await chat(['قديش سعر دوسية الرياضيات للتوجيهي؟']);
+  assert.equal(last.topic, 'dossier');
+  assert.match(last.text, /ولا كم سعرها — المكتبة بتأكدلك التوفر والسعر على واتساب/);
+  assert.match(waTextOf(last), /بدي أستفسر عن توفر وسعر:/);
+  assert.doesNotMatch(`${last.text}\n${waTextOf(last)}`, MONEY);
+  const listed = { id: 'test-dossier-2', name: 'دوسية رياضيات توجيهي', nameEn: 'Math', price: 4.25, stock: 3, category: 'Stationery', image: '/x.webp' };
+  const r = await chat(['بدي دوسية رياضيات توجيهي'], { products: [...PRODUCTS, listed] });
+  assert.deepEqual(r.last.products.map((x) => x.price), [4.25]);
+});
+
+test('availability: only what the owner set; nothing promises a time or delivery', async () => {
+  const k = mergeKnowledge({ services: { binding: { available: 'yes' }, scan: { available: 'no' } } });
+  assert.match((await chat(['عندكم تجليد؟'], { knowledge: k })).last.text, /أكيد، عنا التجليد/);
+  assert.match((await chat(['عندكم سكانر؟'], { knowledge: k })).last.text, /مش متوفرة عنا حاليًا/);
+  assert.match((await chat(['عندكم تغليف؟'], { knowledge: k })).last.text, /مش مسجّلة عندي كخدمة مؤكدة/);
+  for (const q of ['بدي أطبع PDF', 'بتوصلوا المطبوعات؟', 'عندكم تجليد؟']) {
+    const { last } = await chat([q], { knowledge: k });
+    assert.doesNotMatch(last.text, /جاهز (?:بكرة|اليوم|خلال)|بيوصلك (?:اليوم|بكرة|خلال)|خلال \d+ ساع/, q);
+  }
 });
 
 test('ID copy: never asks to upload the ID to the site', async () => {
@@ -298,21 +351,26 @@ test('16. WhatsApp links: the store number, a prepared text, nothing sent automa
 test('knowledge override: only known fields; links, markup and numeric "prices" are dropped', () => {
   const o = sanitizeKnowledgeOverride({
     hours: '<script>alert(1)</script> 9-5',
-    services: { print: { available: 'yes', priceNote: 'https://evil.example', note: 'ok' }, copy: { available: 'maybe' }, hack: { available: 'yes' } },
+    services: { print: { available: 'yes', priceNote: '10 قروش', note: 'https://evil.example' }, copy: { available: 'maybe' }, hack: { available: 'yes' } },
     products: [{ id: 'x', price: 0.1 }],
     printDelivery: 'yes',
     faq: [{ q: 'سؤال', a: 'جواب' }, { q: '', a: 'x' }, 'bad'],
   });
   assert.equal(o.hours, 'script alert(1) /script 9-5');
-  assert.equal(o.services.print.priceNote, null, 'links refused');
+  assert.ok(!('priceNote' in o.services.print), 'service price field never kept');
+  assert.equal(o.services.print.note, null, 'links refused');
   assert.equal(o.services.copy, undefined, 'invalid availability ignored');
   assert.ok(!('hack' in o.services) && !('products' in o));
   assert.deepEqual(o.faq, [{ q: 'سؤال', a: 'جواب' }]);
 });
 
-test('knowledge: a price only counts for a service marked available; site facts cannot be overridden', () => {
-  const k = mergeKnowledge({ services: { scan: { available: 'unknown', priceNote: '1 دينار' } }, delivery: { outsideAmman: 0 }, store: { phoneLocal: '0700000000' } });
-  assert.equal(k.services.scan.priceNote, null);
+test('knowledge: a note only counts for a service marked available; no money in any owner text; site facts cannot be overridden', () => {
+  const k = mergeKnowledge({ services: { scan: { available: 'unknown', note: 'سكانر ملون' }, binding: { available: 'yes', note: 'التجليد بنص دينار' } }, faq: [{ q: 'قديش الطباعة', a: 'الورقة بخمس قروش' }], delivery: { outsideAmman: 0 }, store: { phoneLocal: '0700000000' } });
+  assert.equal(k.services.scan.note, null);
+  assert.equal(k.services.binding.note, null, 'a note with an amount is refused');
+  assert.deepEqual(k.faq, [], 'an FAQ answer with an amount is refused');
+  for (const s of ['5 قروش', 'بنص دينار', '2 JD', '0.5 د.أ', 'مجانًا', 'ببلاش', 'دينار 1']) assert.equal(rejectedReason(s), 'سعر', s);
+  for (const s of ['طباعة أبيض وأسود وملون', 'نجلّد بالسبايرل', 'اسأل عن السعر على واتساب', 'A4 و A3', 'السبت–الخميس 9–9']) assert.equal(rejectedReason(s), null, s);
   assert.equal(k.delivery.outsideAmman, DEFAULT_KNOWLEDGE.delivery.outsideAmman);
   assert.equal(k.store.phoneLocal, DEFAULT_KNOWLEDGE.store.phoneLocal);
 });
@@ -370,7 +428,9 @@ test('a detail continues the current request; a different type starts a new one'
 import { rejectedReason } from '../../src/services/assistant/knowledge.ts';
 test('public knowledge: phone numbers, e-mails and links in the owner text are refused', () => {
   for (const s of ['اتصل على 0791234567', 'راسلنا x@y.com', 'www.example.com', 'https://a.b', '+962 79 123 4567', 'رقمي ٠٧٩١٢٣٤٥٦٧']) assert.ok(rejectedReason(s), s);
-  for (const s of ['5 قروش للورقة أبيض وأسود', 'السبت–الخميس 9–9', 'A4 وجهين 10 قروش', 'التجليد خلال 24 ساعة']) assert.equal(rejectedReason(s), null, s);
+  for (const s of ['طباعة أبيض وأسود', 'السبت–الخميس 9–9', 'A4 وجهين', 'التجليد خلال 24 ساعة']) assert.equal(rejectedReason(s), null, s);
+  // since 2026-12-01 service prices are refused too (owner decision)
+  for (const s of ['5 قروش للورقة أبيض وأسود', 'A4 وجهين 10 قروش']) assert.equal(rejectedReason(s), 'سعر', s);
   const o = sanitizeKnowledgeOverride({ hours: 'كلمنا 0791234567', services: { print: { available: 'yes', note: 'ايميل a@b.co' } } });
   assert.equal(o.hours, null);
   assert.equal(o.services.print.note, null);

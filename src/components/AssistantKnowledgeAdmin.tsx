@@ -9,7 +9,7 @@ import { getFirestoreDb } from '../services/firebase';
 import { DEFAULT_KNOWLEDGE, SERVICE_IDS, mergeKnowledge, missingOwnerInfo, sanitizeKnowledgeOverride, rejectedReason, MAX_TEXT, MAX_FAQ, type Availability, type KnowledgeOverride, type ServiceId } from '../services/assistant/knowledge.ts';
 import { KNOWLEDGE_COLLECTION, KNOWLEDGE_DOC, invalidateAssistantKnowledge } from '../services/assistant/knowledgeSource.ts';
 
-type Svc = { available: Availability; priceNote: string; note: string };
+type Svc = { available: Availability; note: string };
 type Form = { hours: string; services: Record<ServiceId, Svc>; printDelivery: Availability; dossiers: { available: Availability; note: string }; faq: { q: string; a: string }[] };
 
 const AV_LABEL: Record<Availability, string> = { yes: 'متوفرة', no: 'غير متوفرة', unknown: 'غير محدد (المساعد يحيل لواتساب)' };
@@ -18,7 +18,7 @@ function toForm(o: KnowledgeOverride): Form {
   const k = mergeKnowledge(o);
   return {
     hours: k.hours ?? '',
-    services: Object.fromEntries(SERVICE_IDS.map((id) => [id, { available: k.services[id].available, priceNote: o.services?.[id]?.priceNote ?? '', note: k.services[id].note ?? '' }])) as Record<ServiceId, Svc>,
+    services: Object.fromEntries(SERVICE_IDS.map((id) => [id, { available: k.services[id].available, note: k.services[id].note ?? '' }])) as Record<ServiceId, Svc>,
     printDelivery: k.printDelivery,
     dossiers: { available: k.dossiers.available, note: k.dossiers.note ?? '' },
     faq: k.faq.map((f) => ({ ...f })),
@@ -28,7 +28,7 @@ function toForm(o: KnowledgeOverride): Form {
 function toOverride(f: Form): KnowledgeOverride {
   return sanitizeKnowledgeOverride({
     hours: f.hours,
-    services: Object.fromEntries(SERVICE_IDS.map((id) => [id, { available: f.services[id].available, priceNote: f.services[id].priceNote, note: f.services[id].note }])),
+    services: Object.fromEntries(SERVICE_IDS.map((id) => [id, { available: f.services[id].available, note: f.services[id].note }])),
     printDelivery: f.printDelivery,
     dossiers: f.dossiers,
     faq: f.faq,
@@ -61,7 +61,7 @@ const AssistantKnowledgeAdmin: React.FC = () => {
     if (!db) { setState({ kind: 'error', msg: 'الحفظ غير متاح في نسخة الاختبار.' }); return; }
     // the document is public: refuse (do not silently drop) text with a link, e-mail or phone number
     const texts: [string, string][] = [['ساعات الدوام', form.hours], ['ملاحظة الدوسيات', form.dossiers.note],
-      ...SERVICE_IDS.flatMap((id) => [[`سعر ${d.services[id].nameAr}`, form.services[id].priceNote], [`ملاحظة ${d.services[id].nameAr}`, form.services[id].note]] as [string, string][]),
+      ...SERVICE_IDS.flatMap((id) => [[`ملاحظة ${d.services[id].nameAr}`, form.services[id].note]] as [string, string][]),
       ...form.faq.flatMap((f, i) => [[`السؤال ${i + 1}`, f.q], [`الجواب ${i + 1}`, f.a]] as [string, string][])];
     const bad = texts.map(([label, v]) => [label, v.trim() ? rejectedReason(v) : null]).filter(([, r]) => r) as [string, string][];
     if (bad.length) {
@@ -85,7 +85,7 @@ const AssistantKnowledgeAdmin: React.FC = () => {
     <div className="space-y-6" data-testid="assistant-admin" dir="rtl">
       <div className="bg-white rounded-2xl border border-slate-100 p-5">
         <h2 className="font-bold text-lg text-slate-800">معلومات مساعد المكتبة</h2>
-        <p className="text-sm text-slate-500 mt-1 leading-7">المساعد يقول للزبون فقط ما تؤكده هنا. أي خدمة «غير محددة» يقول عنها إنها غير مؤكدة ويجهّز للزبون رسالة واتساب. لا تكتب روابط أو أرقام هواتف هنا.</p>
+        <p className="text-sm text-slate-500 mt-1 leading-7">المساعد يقول للزبون فقط ما تؤكده هنا. أي خدمة «غير محددة» يقول عنها إنها غير مؤكدة ويجهّز للزبون رسالة واتساب. أسعار الخدمات لا تُكتب هنا: عند السؤال عن السعر يحيل المساعد الزبون إلى واتساب. لا تكتب أسعارًا أو روابط أو أرقام هواتف.</p>
         {state.msg && <p className={`text-sm mt-3 ${state.kind === 'error' ? 'text-red-600' : 'text-slate-600'}`} data-testid="assistant-admin-status">{state.msg}</p>}
         {missing.length > 0 && (
           <div className="mt-4 rounded-xl bg-amber-50 border border-amber-200 p-3 text-sm text-amber-900">
@@ -103,13 +103,12 @@ const AssistantKnowledgeAdmin: React.FC = () => {
       <div className="bg-white rounded-2xl border border-slate-100 p-5 space-y-4">
         <h3 className="font-bold text-slate-800">الخدمات</h3>
         {SERVICE_IDS.map((id) => (
-          <div key={id} className="grid gap-2 sm:grid-cols-[220px_1fr_1fr] items-center border-b border-slate-50 pb-3">
+          <div key={id} className="grid gap-2 sm:grid-cols-[220px_1fr] items-center border-b border-slate-50 pb-3">
             <div>
               <div className="text-sm font-semibold text-slate-700">{d.services[id].nameAr}</div>
               <AvSelect value={form.services[id].available} onChange={(v) => setSvc(id, { available: v })} testid={`assistant-admin-svc-${id}`} />
             </div>
-            <input value={form.services[id].priceNote} maxLength={MAX_TEXT} disabled={form.services[id].available !== 'yes'} onChange={(e) => setSvc(id, { priceNote: e.target.value })} placeholder="السعر (اختياري) مثل: 5 قروش للورقة أبيض وأسود" className="rounded-xl border border-slate-200 px-3 py-2 text-sm disabled:bg-slate-50" />
-            <input value={form.services[id].note} maxLength={MAX_TEXT} onChange={(e) => setSvc(id, { note: e.target.value })} placeholder="ملاحظة (اختياري)" className="rounded-xl border border-slate-200 px-3 py-2 text-sm" />
+            <input value={form.services[id].note} maxLength={MAX_TEXT} disabled={form.services[id].available !== 'yes'} onChange={(e) => setSvc(id, { note: e.target.value })} placeholder="ملاحظة للزبون (اختياري، بدون أسعار) مثل: طباعة أبيض وأسود وملون" className="rounded-xl border border-slate-200 px-3 py-2 text-sm disabled:bg-slate-50" data-testid={`assistant-admin-note-${id}`} />
           </div>
         ))}
         <div className="flex flex-wrap items-center gap-3">
