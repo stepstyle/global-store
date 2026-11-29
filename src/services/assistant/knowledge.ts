@@ -1,0 +1,198 @@
+// The library assistant's knowledge base — CONFIRMED facts only.
+//
+// Two layers:
+//   1. DEFAULT_KNOWLEDGE (this file): facts the live site already publishes or enforces — address, phone/WhatsApp,
+//      delivery fees (read from the order Worker's own pricing table, the one checkout uses), payment methods, the
+//      returns rule, the volume discount. Nothing here is guessed.
+//   2. An owner-edited override (Firestore publicConfig/assistant, edited from the admin "المساعد" tab): services,
+//      their prices, working hours, FAQ. Until the owner fills a field it stays UNKNOWN and the assistant says so and
+//      sends the customer to WhatsApp — it never claims that a service exists or states a price on its own.
+// Pure module (no I/O). The override is validated by sanitizeKnowledgeOverride() before it is used or saved.
+import { AMMAN_AREA_PRICES, OUTSIDE_AMMAN_SHIPPING, FAST_DELIVERY_SURCHARGE, VOLUME_DISCOUNT_MIN_ITEMS_EXCLUSIVE, VOLUME_DISCOUNT_RATE } from '../../../workers/order-worker/src/pricing-config.js';
+import { STORE_PHONE_LOCAL, STORE_PHONE_INTL } from '../../config/contact.ts';
+
+export type Availability = 'yes' | 'no' | 'unknown';
+
+export const SERVICE_IDS = ['print', 'copy', 'idCopy', 'photoPrint', 'lamination', 'binding', 'scan'] as const;
+export type ServiceId = typeof SERVICE_IDS[number];
+
+export interface ServiceInfo {
+  id: ServiceId;
+  nameAr: string;
+  /** set by the owner only; 'unknown' = never claim it exists */
+  available: Availability;
+  /** the owner's own price text ("5 قروش للورقة أبيض وأسود"); null = the library confirms the price before the job */
+  priceNote: string | null;
+  /** short owner note shown with the answer ("التجليد بياخد يوم") */
+  note: string | null;
+}
+
+export interface FaqEntry { q: string; a: string }
+
+export interface StoreKnowledge {
+  store: {
+    nameAr: string;
+    nameEn: string;
+    addressAr: string;
+    mapsUrl: string;
+    phoneLocal: string;
+    whatsappIntl: string;
+    since: number;
+  };
+  /** owner text ("السبت–الخميس 9 الصبح – 10 بالليل"); null = not registered -> the assistant never invents hours */
+  hours: string | null;
+  delivery: {
+    /** Amman area fees, JOD, from the order Worker's table (checkout uses the same) */
+    ammanMin: number;
+    ammanMax: number;
+    outsideAmman: number;
+    fastSurchargeAmman: number;
+    standardHours: number;
+    fastHours: number;
+  };
+  payment: { cashOnDelivery: true; cliq: true };
+  returns: { hours: number; manufacturingDefectsOnly: true };
+  volumeDiscount: { minItemsExclusive: number; rate: number };
+  services: Record<ServiceId, ServiceInfo>;
+  /** delivering PRINTED papers (not the same as delivering store orders) */
+  printDelivery: Availability;
+  /** dossiers / summaries / exam booklets sold by the library (beyond what is listed on the site) */
+  dossiers: { available: Availability; note: string | null };
+  faq: FaqEntry[];
+  /** ISO time of the owner's last edit; null = defaults only */
+  updatedAt: string | null;
+}
+
+const SERVICE_NAMES: Record<ServiceId, string> = {
+  print: 'طباعة المستندات (PDF / Word)',
+  copy: 'تصوير الأوراق',
+  idCopy: 'تصوير الهويات والوثائق',
+  photoPrint: 'طباعة الصور',
+  lamination: 'التغليف (تلبيس حراري)',
+  binding: 'التجليد / السبايرل',
+  scan: 'المسح الضوئي (سكانر)',
+};
+
+const areaPrices = Object.values(AMMAN_AREA_PRICES as Record<string, number>).filter((n) => typeof n === 'number');
+
+export const DEFAULT_KNOWLEDGE: StoreKnowledge = Object.freeze({
+  store: {
+    nameAr: 'مكتبة دير شرف العلمية',
+    nameEn: 'Dair Sharaf Scientific Library',
+    addressAr: 'عمّان - دوار النزهة - مقابل بنك الأردن',
+    mapsUrl: 'https://maps.app.goo.gl/JeK1tvF4jysnLgjM9?g_st=iw',
+    phoneLocal: STORE_PHONE_LOCAL,
+    whatsappIntl: STORE_PHONE_INTL,
+    since: 2000,
+  },
+  hours: null,
+  delivery: {
+    ammanMin: Math.min(...areaPrices),
+    ammanMax: Math.max(...areaPrices),
+    outsideAmman: OUTSIDE_AMMAN_SHIPPING,
+    fastSurchargeAmman: FAST_DELIVERY_SURCHARGE,
+    standardHours: 48,
+    fastHours: 12,
+  },
+  payment: { cashOnDelivery: true, cliq: true },
+  returns: { hours: 24, manufacturingDefectsOnly: true },
+  volumeDiscount: { minItemsExclusive: VOLUME_DISCOUNT_MIN_ITEMS_EXCLUSIVE, rate: VOLUME_DISCOUNT_RATE },
+  services: Object.fromEntries(SERVICE_IDS.map((id) => [id, { id, nameAr: SERVICE_NAMES[id], available: 'unknown', priceNote: null, note: null }])) as Record<ServiceId, ServiceInfo>,
+  printDelivery: 'unknown',
+  dossiers: { available: 'unknown', note: null },
+  faq: [],
+  updatedAt: null,
+}) as StoreKnowledge;
+
+// ------------------------------------------------------------------ owner override (validated)
+export const MAX_TEXT = 200;
+export const MAX_FAQ = 20;
+
+/** the only shape the owner can save / the site will read */
+export interface KnowledgeOverride {
+  hours?: string | null;
+  services?: Partial<Record<ServiceId, { available?: Availability; priceNote?: string | null; note?: string | null }>>;
+  printDelivery?: Availability;
+  dossiers?: { available?: Availability; note?: string | null };
+  faq?: FaqEntry[];
+  updatedAt?: string | null;
+}
+
+const AV: readonly Availability[] = ['yes', 'no', 'unknown'];
+/** plain short text: no control chars, no links / markup (the owner writes facts, not HTML), trimmed, capped */
+function cleanText(v: unknown, max = MAX_TEXT): string | null {
+  if (typeof v !== 'string') return null;
+  const s = v.replace(/[\u0000-\u001F\u007F<>]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s) return null;
+  if (/https?:\/\/|www\./i.test(s)) return null;
+  return s.slice(0, max);
+}
+const av = (v: unknown): Availability | undefined => (AV.includes(v as Availability) ? (v as Availability) : undefined);
+
+/** Keeps only known fields with valid values. Anything else (prices as numbers, products, links, scripts) is dropped. */
+export function sanitizeKnowledgeOverride(raw: unknown): KnowledgeOverride {
+  const out: KnowledgeOverride = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  const r = raw as Record<string, unknown>;
+  if ('hours' in r) out.hours = cleanText(r.hours);
+  if (r.services && typeof r.services === 'object' && !Array.isArray(r.services)) {
+    const s: KnowledgeOverride['services'] = {};
+    for (const id of SERVICE_IDS) {
+      const v = (r.services as Record<string, unknown>)[id];
+      if (!v || typeof v !== 'object') continue;
+      const x = v as Record<string, unknown>;
+      const e: { available?: Availability; priceNote?: string | null; note?: string | null } = {};
+      const a = av(x.available); if (a) e.available = a;
+      if ('priceNote' in x) e.priceNote = cleanText(x.priceNote);
+      if ('note' in x) e.note = cleanText(x.note);
+      if (Object.keys(e).length) s[id] = e;
+    }
+    out.services = s;
+  }
+  const pd = av(r.printDelivery); if (pd) out.printDelivery = pd;
+  if (r.dossiers && typeof r.dossiers === 'object') {
+    const d = r.dossiers as Record<string, unknown>;
+    const a = av(d.available);
+    out.dossiers = { ...(a ? { available: a } : {}), ...('note' in d ? { note: cleanText(d.note) } : {}) };
+  }
+  if (Array.isArray(r.faq)) {
+    out.faq = r.faq.slice(0, MAX_FAQ).map((f) => (f && typeof f === 'object' ? { q: cleanText((f as FaqEntry).q, 120), a: cleanText((f as FaqEntry).a, 400) } : null))
+      .filter((f): f is FaqEntry => Boolean(f && f.q && f.a));
+  }
+  if (typeof r.updatedAt === 'string' && !Number.isNaN(Date.parse(r.updatedAt))) out.updatedAt = new Date(r.updatedAt).toISOString();
+  return out;
+}
+
+/** defaults + a sanitized override. The confirmed site facts (store, delivery, payment, returns) are never overridden. */
+export function mergeKnowledge(override: unknown, base: StoreKnowledge = DEFAULT_KNOWLEDGE): StoreKnowledge {
+  const o = sanitizeKnowledgeOverride(override);
+  const services = Object.fromEntries(SERVICE_IDS.map((id) => {
+    const b = base.services[id]; const x = o.services?.[id] ?? {};
+    // a price or note only means something for a service the owner marked available
+    const available = x.available ?? b.available;
+    return [id, { ...b, available, priceNote: available === 'yes' ? (x.priceNote !== undefined ? x.priceNote : b.priceNote) : null, note: x.note !== undefined ? x.note : b.note }];
+  })) as Record<ServiceId, ServiceInfo>;
+  return {
+    ...base,
+    hours: o.hours !== undefined ? o.hours : base.hours,
+    services,
+    printDelivery: o.printDelivery ?? base.printDelivery,
+    dossiers: { available: o.dossiers?.available ?? base.dossiers.available, note: o.dossiers?.note !== undefined ? o.dossiers.note : base.dossiers.note },
+    faq: o.faq ?? base.faq,
+    updatedAt: o.updatedAt ?? base.updatedAt,
+  };
+}
+
+/** what still needs the owner's answer (shown in the admin tab and the report) */
+export function missingOwnerInfo(k: StoreKnowledge): string[] {
+  const out: string[] = [];
+  if (!k.hours) out.push('ساعات الدوام');
+  for (const id of SERVICE_IDS) {
+    const s = k.services[id];
+    if (s.available === 'unknown') out.push(`هل تتوفر خدمة: ${s.nameAr}`);
+    else if (s.available === 'yes' && !s.priceNote) out.push(`سعر خدمة: ${s.nameAr}`);
+  }
+  if (k.printDelivery === 'unknown') out.push('هل توصلون الأوراق المطبوعة؟');
+  if (k.dossiers.available === 'unknown') out.push('هل تبيع المكتبة دوسيات/ملازم/مكثفات؟');
+  return out;
+}

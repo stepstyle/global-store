@@ -1,0 +1,367 @@
+// Library assistant (conversation engine + knowledge + WhatsApp hand-off) on the REAL catalogue snapshot.
+//   node --test tests/unit/libraryAssistant.test.mjs
+// Local data only: no network, no Firebase, no AI model (the AI cases use a fake provider).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { handleMessage, newSession, RESULT_LIMIT, GIFT_MIN_JOD } from '../../src/services/assistant/conversation.ts';
+import { DEFAULT_KNOWLEDGE, mergeKnowledge, sanitizeKnowledgeOverride, missingOwnerInfo, SERVICE_IDS } from '../../src/services/assistant/knowledge.ts';
+import { waLink, waText } from '../../src/services/assistant/whatsapp.ts';
+import { validateAgeRegistry } from '../../src/services/discovery/index.ts';
+import { toCatalogItem } from '../../src/services/discovery/catalog.ts';
+import { AMMAN_AREA_PRICES, OUTSIDE_AMMAN_SHIPPING } from '../../workers/order-worker/src/pricing-config.js';
+
+const PRODUCTS = JSON.parse(readFileSync(new URL('../../public/catalog-snapshot.json', import.meta.url), 'utf8')).products;
+const SHIPPED_AGES = validateAgeRegistry(JSON.parse(readFileSync(new URL('../../src/data/productAges.json', import.meta.url), 'utf8')));
+const byId = new Map(PRODUCTS.map((p) => [p.id, p]));
+const WA_PREFIX = 'https://wa.me/962796047637?text=';
+
+/** runs a conversation; returns every reply (and the final session) */
+async function chat(messages, { knowledge = DEFAULT_KNOWLEDGE, ages = SHIPPED_AGES, provider = null, products = PRODUCTS } = {}) {
+  let session = newSession();
+  const replies = [];
+  for (const m of messages) {
+    const r = await handleMessage(session, m, { products, knowledge, ages, provider });
+    session = r.session;
+    replies.push(r.reply);
+  }
+  return { replies, last: replies[replies.length - 1], session };
+}
+const waOf = (reply) => reply.actions.find((a) => a.kind === 'whatsapp');
+const waTextOf = (reply) => decodeURIComponent(waOf(reply).href.slice(WA_PREFIX.length));
+/** every product shown is a real, in-stock product with the store's own price */
+function assertRealProducts(reply, { maxPrice = Infinity } = {}) {
+  for (const p of reply.products) {
+    const src = byId.get(p.id);
+    assert.ok(src, `${p.id} is a real product`);
+    assert.equal(p.name, src.name);
+    assert.ok(toCatalogItem(src).stock === 'in', `${p.name} is in stock`);
+    assert.ok(Math.abs(p.price - toCatalogItem(src).price) < 1e-9, `${p.name}: price is the store's own`);
+    assert.ok(p.price <= maxPrice, `${p.name} ${p.price} within ${maxPrice}`);
+  }
+  assert.ok(reply.products.length <= RESULT_LIMIT, 'at most 4 suggestions');
+}
+
+// an owner-approved age set over real products (as scripts/product-ages.mjs would write it) for the gift cases
+const games = PRODUCTS.filter((p) => p.category === 'Games' && toCatalogItem(p).stock === 'in');
+const claim3 = games.filter((p) => toCatalogItem(p).ageClaim?.min === 3).map((p) => p.id);
+const APPROVED = validateAgeRegistry({ products: Object.fromEntries(claim3.slice(0, 6).map((id) => [id, { minYears: 3, maxYears: null, smallParts: 'yes', source: 'packaging', approvedBy: 'test', approvedAt: '2026-11-30' }])) });
+
+// ---------------------------------------------------------------- 1–3 gifts + memory
+test('1. «بدي هدية بخمس ليرات» asks for whom first — no random list (scissors, notebooks)', async () => {
+  const { last } = await chat(['بدي هدية بخمس ليرات']);
+  assert.equal(last.topic, 'product');
+  assert.equal(last.products.length, 0);
+  assert.match(last.text, /لمين الهدية/);
+  assert.match(last.text, /5 دنانير/, 'the budget was understood ("ليرات" = dinars)');
+  assert.deepEqual(last.question.options, ['لبنت', 'لولد', 'لطفل صغير', 'لشخص كبير']);
+});
+
+test('2. a gift for a 3-year-old girl: never invents an age — honest answer + WhatsApp + browse toys', async () => {
+  const { last } = await chat(['هدية لبنت عمرها 3 سنوات']);
+  assert.equal(last.products.length, 0, 'no product has an owner-approved age in the shipped data');
+  assert.match(last.text, /مؤكد من بيانات العبوة/);
+  assert.ok(waOf(last), 'WhatsApp hand-off');
+  assert.match(waTextOf(last), /لبنت/);
+  assert.match(waTextOf(last), /العمر: 3 سنوات/);
+  assert.ok(last.actions.some((a) => a.kind === 'link' && a.href === '/shop?category=Games'));
+});
+
+test('2b. with owner-approved ages: 2–4 real, in-stock suggestions inside the budget, each with its approved age', async () => {
+  assert.ok(claim3.length >= 2, 'snapshot has 3+ toys');
+  const { last } = await chat(['هدية لبنت عمرها 3 سنوات بحدود 15 دينار'], { ages: APPROVED });
+  assert.ok(last.products.length >= 1 && last.products.length <= 4, `got ${last.products.length}`);
+  assertRealProducts(last, { maxPrice: 15 * 1.1 });
+  for (const p of last.products) assert.ok(APPROVED[p.id], `${p.name} has an approved age`);
+  for (const p of last.products) assert.ok(p.ageLabel, 'age shown from the approved data');
+});
+
+test('3. four messages about the same gift = ONE request (recipient, age, budget remembered)', async () => {
+  const { replies, session } = await chat(['بدي هدية', 'لبنت', 'عمرها 3 سنين', 'بحدود 5 دنانير'], { ages: APPROVED });
+  assert.match(replies[0].text, /لمين الهدية/);
+  assert.match(replies[1].text, /قديش عمرها/);
+  const i = session.product.intent;
+  assert.equal(i.recipient, 'girl');
+  assert.deepEqual([i.age.min, i.age.max], [3, 3]);
+  assert.equal(i.budget.max, 5);
+  assert.ok(session.product.gift);
+  const last = replies[3];
+  assertRealProducts(last, { maxPrice: 5 * 1.1 });
+  if (!last.products.length) assert.match(waTextOf(last), /الميزانية: بحدود 5 دنانير[\s\S]*|العمر: 3 سنوات/);
+  else for (const p of last.products) assert.ok(APPROVED[p.id]);
+});
+
+// ---------------------------------------------------------------- 4–7, 10, 11 printing services
+test('4. «عندكم تصوير أوراق؟» -> copying service, not products; unconfirmed until the owner says so', async () => {
+  const { last } = await chat(['عندكم تصوير أوراق؟']);
+  assert.equal(last.topic, 'service');
+  assert.equal(last.products.length, 0);
+  assert.match(last.text, /تصوير الأوراق/);
+  assert.match(last.text, /مش مسجّلة عندي كخدمة مؤكدة/);
+  assert.match(waOf(last).label, /التصوير/);
+});
+
+test('5. «بدي أطبع PDF ملون 20 ورقة»: details understood, asks only what is missing, WhatsApp file button', async () => {
+  const { last } = await chat(['بدي أطبع PDF ملون 20 ورقة']);
+  assert.equal(last.topic, 'service');
+  assert.equal(waOf(last).label, 'إرسال الملف على واتساب');
+  const t = waTextOf(last);
+  for (const s of ['نوع الملف: PDF', 'عدد الأوراق: 20', 'ملون', 'رح أرفق الملف هون']) assert.ok(t.includes(s), s);
+  assert.equal(last.question.text, 'وجه واحد ولا وجهين؟', 'pages and colour were given -> next missing detail');
+  assert.ok(last.notes.some((n) => /ما بيستلم ولا بيحفظ ملفك/.test(n)), 'says the site does not receive the file');
+});
+
+test('5b. the printing details accumulate over follow-ups (sides, delivery)', async () => {
+  const { last, session } = await chat(['بدي أطبع PDF ملون 20 ورقة', 'وجهين', 'توصيل']);
+  assert.equal(session.service.sides, 2);
+  assert.equal(session.service.fulfilment, 'delivery');
+  assert.match(waTextOf(last), /وجهين[\s\S]*بدي توصيل/);
+  assert.match(last.text, /توصيل الأوراق المطبوعة مش مؤكد/);
+});
+
+test('6. «عندي صورة بدي أطبعها» -> photo printing (count of photos asked, not pages)', async () => {
+  const { last } = await chat(['عندي صورة بدي أطبعها']);
+  assert.match(last.text, /طباعة الصور/);
+  assert.equal(last.question.text, 'كم صورة؟');
+  assert.equal(waOf(last).label, 'إرسال الملف على واتساب');
+});
+
+test('7. «بدي أرسل ملف Word على واتساب» -> print with a Word file', async () => {
+  const { last } = await chat(['بدي أرسل ملف Word على واتساب']);
+  assert.equal(last.topic, 'service');
+  assert.match(waTextOf(last), /نوع الملف: Word/);
+});
+
+test('10. «بتوصلوا الأوراق المطبوعة للبيت؟» -> printed-paper delivery is not confirmed (product delivery fees are not reused)', async () => {
+  const { last } = await chat(['بتوصلوا الأوراق المطبوعة للبيت؟']);
+  assert.equal(last.topic, 'service');
+  assert.match(last.text.split('\n')[0], /توصيل الأوراق المطبوعة مش مؤكد/, 'answers the delivery question first');
+  assert.match(waTextOf(last), /بدي توصيل/);
+});
+
+test('11. «قديش سعر تصوير الورقة؟» with no registered price: no number invented, the library confirms', async () => {
+  const { last } = await chat(['قديش سعر تصوير الورقة؟']);
+  assert.match(last.text, /السعر بتأكده قبل التنفيذ/);
+  assert.doesNotMatch(last.text, /\d+\s*(?:قرش|قروش|فلس|دينار|د\.أ)/, 'no price stated');
+  assert.match(waTextOf(last), /بدي أعرف السعر قبل التنفيذ/);
+});
+
+test('11b. once the owner confirms a service and its price, the assistant states exactly that', async () => {
+  const knowledge = mergeKnowledge({ services: { copy: { available: 'yes', priceNote: '5 قروش للورقة أبيض وأسود' } } });
+  const { last } = await chat(['قديش سعر تصوير الورقة؟'], { knowledge });
+  assert.match(last.text, /أكيد، عنا تصوير الأوراق/);
+  assert.match(last.text, /5 قروش للورقة أبيض وأسود/);
+});
+
+test('ID copy: never asks to upload the ID to the site', async () => {
+  const { last } = await chat(['بدي أصور هوية']);
+  assert.match(last.text, /تصوير الهويات والوثائق/);
+  assert.ok(last.notes.some((n) => /ما في داعي ترفع هويتك/.test(n)));
+  assert.equal(last.question.text, 'كم نسخة بدك؟');
+});
+
+test('a service the owner marked unavailable: said plainly, no detail questions', async () => {
+  const knowledge = mergeKnowledge({ services: { binding: { available: 'no' } } });
+  const { last } = await chat(['عندكم تجليد؟'], { knowledge });
+  assert.match(last.text, /مش متوفرة عنا حاليًا/);
+  assert.equal(last.question, null);
+});
+
+// ---------------------------------------------------------------- 8, 9 dossiers
+test('8. «عندكم دوسية توجيهي رياضيات؟» -> not listed on the site: never says it exists; asks the missing detail', async () => {
+  const { last } = await chat(['عندكم دوسية توجيهي رياضيات؟']);
+  assert.equal(last.topic, 'dossier');
+  assert.equal(last.products.length, 0);
+  assert.match(last.text, /ما عندي «دوسية – رياضيات – توجيهي» مسجّلة على الموقع/);
+  assert.equal(last.question.text, 'لأي فصل؟');
+  assert.ok(last.notes.some((n) => /حقوق نشر/.test(n)), 'no promise of copies of protected material');
+  const t = waTextOf(last);
+  assert.ok(t.includes('المادة: رياضيات') && t.includes('الصف: توجيهي'));
+});
+
+test('9. «عندكم مكثف للأستاذ فلان؟» keeps the teacher name and asks for the subject', async () => {
+  const { last } = await chat(['عندكم مكثف للأستاذ فلان؟']);
+  assert.match(waTextOf(last), /الأستاذ\/ة: فلان/);
+  assert.equal(last.question.text, 'لأي مادة؟');
+});
+
+test('8b. a dossier that IS a listed product is shown with its real price and link', async () => {
+  const fake = { id: 'test-dossier-1', name: 'دوسية رياضيات توجيهي الفصل الأول', nameEn: 'Tawjihi Math', price: 3.5, stock: 4, category: 'Stationery', image: '/x.webp' };
+  const { last } = await chat(['بدي دوسية رياضيات توجيهي'], { products: [...PRODUCTS, fake] });
+  assert.deepEqual(last.products.map((p) => [p.id, p.price]), [['test-dossier-1', 3.5]]);
+});
+
+// ---------------------------------------------------------------- 12, 13 products
+test('12. a product the store does not have: «ما لقيت», no unrelated "closest" items', async () => {
+  const { last } = await chat(['بدي سكوتر كهربائي']);
+  assert.equal(last.products.length, 0, 'not electric guns because of the word كهربائي');
+  assert.match(last.text, /ما لقيت «سكوتر كهربائي»/);
+  assert.match(waTextOf(last), /سكوتر كهربائي/);
+});
+
+test('13. a toy whose age is not confirmed is never recommended for an age', async () => {
+  const { last } = await chat(['بدي لعبة لعمر سنتين']);
+  assert.equal(last.products.length, 0);
+  assert.match(last.text, /مؤكد من بيانات العبوة/);
+});
+
+test('gift for a child: no cheap consumables (glue, eraser) offered as a "gift"', async () => {
+  const { last } = await chat(['بدي هدية لولد عمره 7 سنين بحدود 10 دنانير']);
+  for (const p of last.products) assert.ok(p.price >= 3, `${p.name} ${p.price}`);
+});
+
+test('gift for an adult: real products only, within the budget', async () => {
+  const { last } = await chat(['بدي هدية بخمس ليرات', 'لشخص كبير']);
+  assert.equal(last.topic, 'product');
+  assertRealProducts(last, { maxPrice: 5 * 1.1 });
+  for (const p of last.products) assert.ok(p.price >= 5 * 0.3);
+});
+
+test('several types («دفاتر وألوان»): suggestions from each type, not one type filling the list', async () => {
+  const { last } = await chat(['دفاتر وألوان للمدرسة']);
+  assertRealProducts(last);
+  assert.ok(last.products.some((p) => /دفتر/.test(p.name)), 'a notebook');
+  assert.ok(last.products.some((p) => /ألوان|ملو/.test(p.name)), 'colours');
+});
+
+// ---------------------------------------------------------------- 14 topic change
+test('14. topic change mid-conversation: printing does not inherit the gift, and the gift is not lost in printing', async () => {
+  const { replies, session } = await chat(['بدي هدية', 'لبنت', 'طيب عندكم تصوير؟', '20 ورقة']);
+  assert.equal(replies[2].topic, 'service');
+  assert.doesNotMatch(waTextOf(replies[2]), /هدية|بنت/);
+  assert.equal(replies[3].topic, 'service', '"20 ورقة" answers the printing question');
+  assert.equal(session.service.pages, 20);
+  assert.equal(session.product.intent.recipient, 'girl', 'gift context kept apart');
+});
+
+test('an info question in the middle does not break the printing request', async () => {
+  const { replies, session } = await chat(['بدي أطبع ملف', 'وين محلكم؟', '20 ورقة']);
+  assert.equal(replies[1].topic, 'info');
+  assert.match(replies[1].text, /دوار النزهة/);
+  assert.equal(replies[2].topic, 'service');
+  assert.equal(session.service.pages, 20);
+});
+
+test('«محادثة جديدة» clears the context', async () => {
+  const { session, last } = await chat(['بدي هدية', 'لبنت', 'محادثة جديدة']);
+  assert.equal(session.product, null);
+  assert.equal(session.focus, null);
+  assert.match(last.text, /بلّشنا من جديد/);
+});
+
+// ---------------------------------------------------------------- 15 current data, no invention
+test('15. delivery / payment / returns come from the site\'s own data (the Worker\'s fee table)', async () => {
+  const { last } = await chat(['قديش التوصيل وكيف بدفع؟']);
+  const fees = Object.values(AMMAN_AREA_PRICES);
+  assert.match(last.text, new RegExp(`من ${Math.min(...fees)} دينار لـ ${Math.max(...fees)} دينار`));
+  assert.match(last.text, new RegExp(`خارج عمّان ${OUTSIDE_AMMAN_SHIPPING} دنانير`));
+  assert.match(last.text, /CliQ/);
+  assert.doesNotMatch(last.text, /مجاني|فوق 20/, 'the footer\'s "free over 20 JOD" is not implemented: never claimed');
+});
+
+test('15b. hours are not invented while the owner has not registered them', async () => {
+  const { last } = await chat(['شو ساعات الدوام؟']);
+  assert.match(last.text, /مش مسجّلة عندي/);
+  const k = mergeKnowledge({ hours: 'السبت–الخميس 9–9' });
+  const r2 = await chat(['امتى بتفتحوا؟'], { knowledge: k });
+  assert.match(r2.last.text, /السبت–الخميس 9–9/);
+});
+
+test('15c. every suggestion in a mixed set of requests is a real in-stock product with its real price', async () => {
+  for (const q of ['دفاتر', 'أقلام بحدود 2 دينار', 'لعبة', 'بدي هدية لشخص كبير بحدود 10', 'عروض']) {
+    const { last } = await chat([q]);
+    assertRealProducts(last);
+  }
+});
+
+test('15d. a product that goes out of stock disappears from the suggestions (live data, not a fixed list)', async () => {
+  const { last } = await chat(['دفاتر']);
+  assert.ok(last.products.length);
+  const gone = last.products[0].id;
+  const changed = PRODUCTS.map((p) => (p.id === gone ? { ...p, stock: 0, variants: [] } : p));
+  const again = await chat(['دفاتر'], { products: changed });
+  assert.ok(!again.last.products.some((p) => p.id === gone));
+});
+
+// ---------------------------------------------------------------- 16 WhatsApp links
+test('16. WhatsApp links: the store number, a prepared text, nothing sent automatically', async () => {
+  const { last } = await chat(['بدي أطبع PDF ملون 20 ورقة']);
+  const a = waOf(last);
+  assert.ok(a.href.startsWith(WA_PREFIX), a.href);
+  assert.equal(new URL(a.href).searchParams.size, 1, 'only ?text= (no auto-send parameter exists on wa.me)');
+  assert.match(waTextOf(last), /^مرحبا مكتبة دير شرف/);
+  assert.throws(() => waLink('+1 555 0100', 'x'), /invalid/);
+  assert.ok(waText('x'.repeat(2000)).length <= 900, 'long text capped');
+});
+
+// ---------------------------------------------------------------- knowledge validation
+test('knowledge override: only known fields; links, markup and numeric "prices" are dropped', () => {
+  const o = sanitizeKnowledgeOverride({
+    hours: '<script>alert(1)</script> 9-5',
+    services: { print: { available: 'yes', priceNote: 'https://evil.example', note: 'ok' }, copy: { available: 'maybe' }, hack: { available: 'yes' } },
+    products: [{ id: 'x', price: 0.1 }],
+    printDelivery: 'yes',
+    faq: [{ q: 'سؤال', a: 'جواب' }, { q: '', a: 'x' }, 'bad'],
+  });
+  assert.equal(o.hours, 'script alert(1) /script 9-5');
+  assert.equal(o.services.print.priceNote, null, 'links refused');
+  assert.equal(o.services.copy, undefined, 'invalid availability ignored');
+  assert.ok(!('hack' in o.services) && !('products' in o));
+  assert.deepEqual(o.faq, [{ q: 'سؤال', a: 'جواب' }]);
+});
+
+test('knowledge: a price only counts for a service marked available; site facts cannot be overridden', () => {
+  const k = mergeKnowledge({ services: { scan: { available: 'unknown', priceNote: '1 دينار' } }, delivery: { outsideAmman: 0 }, store: { phoneLocal: '0700000000' } });
+  assert.equal(k.services.scan.priceNote, null);
+  assert.equal(k.delivery.outsideAmman, DEFAULT_KNOWLEDGE.delivery.outsideAmman);
+  assert.equal(k.store.phoneLocal, DEFAULT_KNOWLEDGE.store.phoneLocal);
+});
+
+test('defaults: every service is UNKNOWN and the owner question list says so', () => {
+  for (const id of SERVICE_IDS) assert.equal(DEFAULT_KNOWLEDGE.services[id].available, 'unknown');
+  const m = missingOwnerInfo(DEFAULT_KNOWLEDGE);
+  assert.ok(m.includes('ساعات الدوام'));
+  assert.equal(m.length, SERVICE_IDS.length + 3);
+});
+
+// ---------------------------------------------------------------- AI optional + safe
+test('AI provider failure (timeout / error) -> the local engine still answers', async () => {
+  const broken = { extractIntent: () => Promise.reject(new Error('down')) };
+  const { last } = await chat(['شي حلو للمكتب'], { provider: broken });
+  assert.equal(last.engine, 'local');
+  assertRealProducts(last);
+  const svc = await chat(['عندكم تصوير؟'], { provider: broken });
+  assert.equal(svc.last.topic, 'service', 'services never depend on AI');
+});
+
+test('AI answer that tries to inject products / prices is ignored; only real products are shown', async () => {
+  const evil = { extractIntent: async () => ({ categories: ['Stationery'], products: [{ id: 'fake', name: 'منتج مخترع', price: 0.1 }], price: 0.01, message: 'اشتري' }) };
+  const { last } = await chat(['شي حلو للمكتب'], { provider: evil });
+  assert.ok(!last.products.some((p) => p.id === 'fake'));
+  assertRealProducts(last);
+});
+
+test('input limits: empty / too long input is refused politely; very long chats restart', async () => {
+  const { last } = await chat(['   ']);
+  assert.equal(last.topic, 'help');
+  const long = await chat(['x'.repeat(301)]);
+  assert.match(long.last.text, /طويل/);
+  assert.ok(GIFT_MIN_JOD > 0);
+});
+
+// ---------------------------------------------------------------- new request vs. a detail of the current one
+test('a new gift request after a product search starts fresh (not merged with «دفاتر»)', async () => {
+  const { last, session } = await chat(['دفاتر', 'بدي هدية']);
+  assert.match(last.text, /لمين الهدية/);
+  assert.equal(session.product.intent.needs?.length ?? 0, 0, 'the notebooks type is not carried into the gift');
+});
+
+test('a detail continues the current request; a different type starts a new one', async () => {
+  const a = await chat(['دفاتر', 'بحدود 2 دينار']);
+  assert.equal(a.session.product.intent.budget.max, 2);
+  assert.ok(a.session.product.intent.needs.some((n) => n.key === 'Stationery/notebooks'));
+  const b = await chat(['دفاتر بحدود 2 دينار', 'أقلام']);
+  assert.equal(b.session.product.intent.budget, null, 'a new type does not inherit the old budget silently');
+  const c = await chat(['بدي هدية', 'لعبة']);
+  assert.ok(c.session.product.gift && c.session.product.intent.categories.includes('Games'), 'a type completes a gift that had none');
+});

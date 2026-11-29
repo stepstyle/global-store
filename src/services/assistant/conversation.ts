@@ -1,0 +1,692 @@
+// The library assistant's conversation engine (local, deterministic; no network).
+//
+// One customer message -> { next session, reply }. The session is a SHORT in-memory context for this chat only
+// (never stored, never sent anywhere): the current topic and the details the customer already gave, so
+//   "بدي هدية" -> "لبنت" -> "عمرها 3 سنين" -> "بحدود 5 دنانير"   is ONE request, and
+//   "طيب عندكم تصوير؟"                                          switches to the printing service without mixing them.
+//
+// Topics:
+//   product  — the store's discovery engine (src/services/discovery) ranks REAL products only; ages only when the owner
+//              approved them; 2–4 suggestions; nothing out of stock or over budget.
+//   service  — printing / photocopying / ID copies / photo printing / lamination / binding / scanning. Whether a
+//              service exists and its price come ONLY from the owner's knowledge (knowledge.ts); otherwise the
+//              assistant says it is not confirmed and prepares a WhatsApp message. The site never receives files.
+//   dossier  — dossiers / summaries / tawjihi material: listed products first; otherwise asks the missing details and
+//              prepares a WhatsApp availability question. Never says an unlisted dossier exists or promises copies.
+//   info     — delivery, payment, returns, address, hours, contact, how to order (confirmed facts only).
+// The assistant never creates orders, never sends messages, never asks for files on the site.
+import { normalizeArabic, numberWordsToDigits } from '../discovery/arabicText.ts';
+import { parseDiscoveryQuery, hasSignal, validateQuery, DiscoveryInputError } from '../discovery/intent.ts';
+import { discoverWithIntent, discoverProducts } from '../discovery/index.ts';
+import { buildCatalog } from '../discovery/catalog.ts';
+import { formatAge } from '../discovery/ranking.ts';
+import type { AgeRegistry } from '../discovery/ageRegistry.ts';
+import type { IntentProvider } from '../discovery/provider.ts';
+import type { DiscoveryIntent, DiscoveryResult, Recipient } from '../discovery/types.ts';
+import type { ServiceId, StoreKnowledge } from './knowledge.ts';
+import { waLink, waText } from './whatsapp.ts';
+
+// ------------------------------------------------------------------ public types
+export type Topic = 'product' | 'service' | 'dossier' | 'info';
+export type InfoKind = 'delivery' | 'payment' | 'returns' | 'address' | 'hours' | 'contact' | 'order' | 'discount' | 'privacy';
+
+export interface ShownProduct { id: string; name: string; nameEn: string; image: string; price: number; ageLabel: string | null }
+export interface AssistantAction { kind: 'whatsapp' | 'link' | 'tel' | 'map'; label: string; href: string; primary?: boolean }
+export interface AssistantReply {
+  topic: Topic | 'greeting' | 'help';
+  text: string;
+  /** extra short lines (notes, honest limits) */
+  notes: string[];
+  products: ShownProduct[];
+  question: { text: string; options: string[] } | null;
+  actions: AssistantAction[];
+  engine: 'local' | 'ai+local';
+}
+
+type Slot = 'recipient' | 'age';
+interface ProductCtx {
+  intent: DiscoveryIntent;
+  gift: boolean;
+  asked: Slot[];
+}
+type ServiceSlot = 'kind' | 'pages' | 'copies' | 'color' | 'sides' | 'fulfilment';
+interface ServiceCtx {
+  kind: ServiceId | 'giftWrap' | null;
+  pages: number | null;
+  copies: number | null;
+  color: 'color' | 'bw' | null;
+  size: string | null;
+  sides: 1 | 2 | null;
+  finishing: ('binding' | 'lamination')[];
+  fulfilment: 'pickup' | 'delivery' | null;
+  fileType: 'pdf' | 'word' | 'image' | 'paper' | null;
+  asked: ServiceSlot[];
+  introduced: ServiceId | 'giftWrap' | null;
+}
+type DossierSlot = 'subject' | 'grade' | 'semester';
+interface DossierCtx {
+  kind: string | null;
+  subject: string | null;
+  grade: string | null;
+  branch: string | null;
+  teacher: string | null;
+  semester: string | null;
+  asked: DossierSlot[];
+  introduced: boolean;
+}
+export interface AssistantSession {
+  /** the topic follow-up answers belong to (info questions do not change it) */
+  focus: Topic | null;
+  product: ProductCtx | null;
+  service: ServiceCtx | null;
+  dossier: DossierCtx | null;
+  turns: number;
+}
+export const MAX_TURNS = 60;
+
+export function newSession(): AssistantSession {
+  return { focus: null, product: null, service: null, dossier: null, turns: 0 };
+}
+
+export interface AssistantContext {
+  products: readonly unknown[];
+  knowledge: StoreKnowledge;
+  ages?: AgeRegistry;
+  /** optional AI intent provider (products only); any failure falls back to the local engine */
+  provider?: IntentProvider | null;
+}
+
+export const RESULT_LIMIT = 4;
+export const START_OPTIONS = Object.freeze(['بدي هدية', 'طباعة أو تصوير', 'دوسيات وتوجيهي', 'التوصيل والدفع']);
+
+// ------------------------------------------------------------------ text helpers
+const norm = (s: string) => numberWordsToDigits(normalizeArabic(s));
+const has = (t: string, re: RegExp) => re.test(` ${t} `);
+const W = (alts: string) => new RegExp(`(?:^|\\s)(?:${alts})(?=\\s|$)`, 'u');
+/** a word that starts with one of the stems (Arabic prefixes و/ب/ل/ف allowed): "بنطبع" "اطبعهم" "للطباعه" */
+const STEM = (alts: string) => new RegExp(`(?:^|\\s)(?:و|ف)?(?:ب|ل|لل|ال|بال)?(?:${alts})[\\p{L}]*`, 'u');
+const jod = (n: number) => (Number.isInteger(n) ? `${n}` : `${n}`.replace(/(\.\d*?)0+$/, '$1'));
+const dinars = (n: number) => `${jod(n)} ${n >= 3 && n <= 10 && Number.isInteger(n) ? 'دنانير' : 'دينار'}`;
+
+// ------------------------------------------------------------------ detection
+const RESET_RE = W('محادثه جديده|طلب جديد|من جديد|ابدا من جديد|نبدا من جديد|امسح المحادثه|reset|restart');
+const GREET_RE = W('مرحبا|مرحبتين|هلا|اهلا|هاي|السلام عليكم|سلام عليكم|صباح الخير|مسا الخير|مساء الخير|hi|hello');
+const THANKS_RE = W('شكرا|يسلمو|يسلموا|مشكور|مشكوره|يعطيك العافيه|thanks|thank you');
+
+const PRINT_RE = STEM('اطبع|نطبع|يطبع|تطبع|طباعه|طبع|برنت|print');
+const PRINTED_RE = STEM('مطبوع');
+const COPY_RE = new RegExp(`(?:^|\\s)(?:و|ف)?(?:ب|ل|لل|ال|بال)?(?:تصوير|اصور|نصور|يصور|صورلي|فوتوكوبي|كوبي|photocopy|xerox|copy)[\\p{L}]*`, 'u');
+const ID_RE = W('هويه|الهويه|هويتي|هويات|جواز|الجواز|جواز السفر|شهاده ميلاد|دفتر عائله|بطاقه شخصيه|اوراق ثبوتيه|وثيقه|وثايق|الوثايق|وثائق|id');
+const PHOTO_RE = new RegExp(`(?:^|\\s)(?:ال|بال|و)?(?:صور|صوره|صورتين|صوري|photos?|jpg|png)(?=\\s|$)|بالجوال|من الجوال|عالجوال|عالموبايل|بالموبايل`, 'u');
+const LAMINATION_RE = STEM('تغليف|تلبيس|لمنيشن|laminat');
+const BINDING_RE = STEM('تجليد|اجلد|بجلد|تكعيب|سبايرل|spiral|binding');
+const SCAN_RE = STEM('سكانر|سكان|scan') ;
+const SCAN2_RE = /مسح ضوئي/u;
+const SEND_FILE_RE = /(?:ابعت|ابعث|ارسل|ابعتلكم|ابعثلكم|بعتلكم|برسل|ابعت لكم)[\p{L}\s]{0,12}ملف|ملف (?:pdf|وورد|word|للطباعه)|(?:^|\s)(?:pdf|بي دي اف|وورد|word|docx?)(?=\s|$)/u;
+const GIFT_RE = W('هديه|هدايا|هديتي');
+
+const DOSSIER_RE = STEM('دوسي|ملزم|ملازم|مكثف|ملخص');
+const DOSSIER_PHRASE_RE = /اوراق عمل|ورق عمل|اسئله وزاره|اسئله الوزاره|اسئله سنوات|امتحانات سابقه|نماذج امتحان|بنك اسئله|كتب? (?:مدرسي|مدرسيه|المدرسه|المنهاج|الوزاره)|كتب? (?:لل)?(?:صف|توجيهي)/u;
+
+const INFO_RES: [InfoKind, RegExp][] = [
+  ['delivery', /توصيل|بتوصل|توصلو|بيوصل|يوصل|توصلي|شحن|ديليفري|delivery|لباب البيت/u],
+  ['payment', /(?:^|\s)(?:ب|و)?(?:الدفع|دفع|ادفع|بدفع|تدفع|كليك|cliq|كاش|فيزا|زين كاش|تحويل)(?=\s|$)/u],
+  ['returns', /ارجاع|ترجيع|استرجاع|استبدال|ابدل|بدل المنتج|ارجع المنتج|ارجعه|ضمان/u],
+  ['address', /وين محلكم|وين المكتبه|وين مكانكم|وينكم|وين موقعكم|عنوان|موقعكم|لوكيشن|location|كيف اوصلكم|خريطه/u],
+  ['hours', /دوام|ساعات|بتفتحو|فاتحين|مفتوحين|بتسكرو|مسكرين|امتي بتفتح|اوقات العمل|بتفتح|بتسكر/u],
+  ['contact', /رقمكم|رقم التلفون|رقم الهاتف|تلفون|واتس|اتصل|تواصل|ايميل|email/u],
+  ['order', /كيف اطلب|طريقه الطلب|كيف بطلب|كيف بدي اطلب|اعمل طلب|كيف اشتري|طريقه الشرا/u],
+  ['discount', /(?:^|\s)(?:ال)?(?:خصم|خصومات)(?=\s|$)/u],
+  ['privacy', /خصوصيه|بياناتي|معلوماتي الشخصيه/u],
+];
+
+function detectInfo(t: string): InfoKind[] {
+  return INFO_RES.filter(([, re]) => re.test(t)).map(([k]) => k);
+}
+
+/** which service the message names (null = none) */
+function detectService(t: string): ServiceId | 'giftWrap' | 'generic' | null {
+  const print = has(t, PRINT_RE) || has(t, PRINTED_RE) || SEND_FILE_RE.test(t);
+  const copy = has(t, COPY_RE);
+  if (has(t, LAMINATION_RE)) return GIFT_RE.test(t) ? 'giftWrap' : 'lamination';
+  if (has(t, BINDING_RE)) return 'binding';
+  if (has(t, SCAN_RE) || SCAN2_RE.test(t)) return 'scan';
+  if ((copy || print) && ID_RE.test(t)) return 'idCopy';
+  if (print && PHOTO_RE.test(t)) return 'photoPrint';
+  if (copy) return 'copy';
+  if (print) return 'print';
+  return null;
+}
+
+// ------------------------------------------------------------------ service slots
+function parseServiceSlots(t: string, lastAsked: ServiceSlot | null): Partial<ServiceCtx> {
+  const s: Partial<ServiceCtx> = {};
+  const pages = /(\d+)\s*(?:ورقه|ورقات|اوراق|ورق|صفحه|صفحات|صفح|صوره|صور|pages?|sheets?)(?=\s|$)/u.exec(t);
+  if (pages) s.pages = Number(pages[1]);
+  const copies = /(\d+)\s*(?:نسخه|نسخ|نسخات|copies|copy)(?=\s|$)/u.exec(t);
+  if (copies) s.copies = Number(copies[1]);
+  else if (/نسخه (?:وحده|واحده)/u.test(t)) s.copies = 1;
+  if (/صوره (?:وحده|واحده)/u.test(t)) s.pages = 1;
+  else if (/(?:^|\s)نسختين(?=\s|$)/u.test(t)) s.copies = 2;
+  const bare = /^(\d{1,4})$/.exec(t.trim());
+  if (bare && lastAsked === 'pages') s.pages = Number(bare[1]);
+  if (bare && lastAsked === 'copies') s.copies = Number(bare[1]);
+  if (/ملون|بالالوان|الوان|كلر|كالر|colou?r/u.test(t)) s.color = 'color';
+  if (/ابيض و ?اسود|اسود و ?ابيض|(?:^|\s)اسود(?=\s|$)|(?:^|\s)bw(?=\s|$)|black/u.test(t) || (lastAsked === 'color' && /(?:^|\s)عادي(?=\s|$)/u.test(t))) s.color = 'bw';
+  const size = /(?:^|\s)(a[3-6])(?=\s|$)/u.exec(t);
+  if (size) s.size = size[1].toUpperCase();
+  if (/(?:^|\s)4\s*[x×*]\s*6(?=\s|$)/u.test(t)) s.size = '4×6';
+  if (/وجهين|الوجهين|دبل|double|duplex|وجه وظهر|ظهر ووجه/u.test(t)) s.sides = 2;
+  else if (/وجه واحد|وجه وحد|single/u.test(t) || (lastAsked === 'sides' && /(?:^|\s)وجه(?=\s|$)/u.test(t))) s.sides = 1;
+  const fin: ('binding' | 'lamination')[] = [];
+  if (has(t, BINDING_RE)) fin.push('binding');
+  if (has(t, LAMINATION_RE) && !GIFT_RE.test(t)) fin.push('lamination');
+  if (fin.length) s.finishing = fin;
+  if (/توصيل|توصلو|وصلو|للبيت|عالبيت|ديليفري|delivery/u.test(t)) s.fulfilment = 'delivery';
+  if (/استلم|استلام|باجي|بمر|بمرق|من المحل|من المكتبه|بالمحل|عالمكتبه|pickup/u.test(t)) s.fulfilment = 'pickup';
+  if (/(?:^|\s)(?:pdf|بي دي اف)(?=\s|$)/u.test(t)) s.fileType = 'pdf';
+  else if (/(?:^|\s)(?:وورد|word|docx?)(?=\s|$)/u.test(t)) s.fileType = 'word';
+  else if (PHOTO_RE.test(t)) s.fileType = 'image';
+  return s;
+}
+
+const SERVICE_PLAN: Record<ServiceId, ServiceSlot[]> = {
+  print: ['pages', 'color', 'sides', 'fulfilment'],
+  copy: ['pages', 'color', 'sides', 'fulfilment'],
+  idCopy: ['copies', 'color', 'fulfilment'],
+  photoPrint: ['pages', 'fulfilment'],
+  lamination: ['pages', 'fulfilment'],
+  binding: ['pages', 'fulfilment'],
+  scan: ['pages'],
+};
+const SERVICE_Q: Record<ServiceSlot, { text: string; options: string[] }> = {
+  kind: { text: 'شو الخدمة اللي بدك إياها؟', options: ['طباعة ملف', 'تصوير أوراق', 'تصوير هوية', 'طباعة صور'] },
+  pages: { text: 'كم ورقة تقريبًا؟', options: ['5 ورقات', '10 ورقات', '20 ورقة', '50 ورقة', '100 ورقة'] },
+  copies: { text: 'كم نسخة بدك؟', options: ['نسخة وحدة', '2 نسخ', '3 نسخ'] },
+  color: { text: 'ملون ولا أبيض وأسود؟', options: ['ملون', 'أبيض وأسود'] },
+  sides: { text: 'وجه واحد ولا وجهين؟', options: ['وجه واحد', 'وجهين'] },
+  fulfilment: { text: 'بتستلمه من المكتبة ولا بدك توصيل؟', options: ['استلام من المكتبة', 'توصيل'] },
+};
+const GIFT_WRAP_NAME = 'تغليف الهدايا';
+const PHOTO_COUNT_Q = { text: 'كم صورة؟', options: ['صورة وحدة', '5 صور', '10 صور', '20 صورة'] };
+
+function serviceName(k: StoreKnowledge, kind: ServiceId | 'giftWrap'): string {
+  return kind === 'giftWrap' ? GIFT_WRAP_NAME : k.services[kind].nameAr;
+}
+
+function serviceSummary(s: ServiceCtx, k: StoreKnowledge): string[] {
+  const d: string[] = [];
+  if (s.kind) d.push(`الخدمة: ${serviceName(k, s.kind)}`);
+  if (s.fileType) d.push(`نوع الملف: ${{ pdf: 'PDF', word: 'Word', image: 'صور', paper: 'أوراق' }[s.fileType]}`);
+  if (s.pages) d.push(`${s.kind === 'photoPrint' ? 'عدد الصور' : 'عدد الأوراق'}: ${s.pages}`);
+  if (s.copies) d.push(`عدد النسخ: ${s.copies}`);
+  if (s.color) d.push(s.color === 'color' ? 'ملون' : 'أبيض وأسود');
+  if (s.size) d.push(`الحجم: ${s.size}`);
+  if (s.sides) d.push(s.sides === 2 ? 'وجهين' : 'وجه واحد');
+  if (s.kind === 'lamination' || s.kind === 'binding') {
+    const other = s.finishing.filter((f) => f !== s.kind);
+    if (other.length) d.push(`وكمان: ${other.map((f) => k.services[f].nameAr).join('، ')}`);
+  } else if (s.finishing.length) d.push(s.finishing.map((f) => (f === 'binding' ? 'مع تجليد' : 'مع تغليف')).join('، '));
+  if (s.fulfilment) d.push(s.fulfilment === 'delivery' ? 'بدي توصيل' : 'استلام من المكتبة');
+  return d;
+}
+
+// ------------------------------------------------------------------ dossier slots
+const SUBJECTS: [RegExp, string][] = [
+  [/رياضيات|رياضه? ?يات|ماث|math/u, 'رياضيات'], [/(?:^|\s)(?:ال)?عربي(?=\s|$)|لغه عربيه|اللغه العربيه/u, 'لغة عربية'],
+  [/انجليزي|انكليزي|english|اللغه الانجليزيه/u, 'لغة إنجليزية'], [/فيزيا/u, 'فيزياء'], [/كيميا/u, 'كيمياء'], [/احيا|بيولوجي/u, 'أحياء'],
+  [/علوم الارض|جيولوجيا/u, 'علوم الأرض'], [/(?:^|\s)(?:ال)?علوم(?=\s|$)/u, 'علوم'], [/تاريخ/u, 'تاريخ'], [/جغرافيا/u, 'جغرافيا'],
+  [/تربيه اسلاميه|(?:^|\s)(?:ال)?دين(?=\s|$)|اسلاميه/u, 'تربية إسلامية'], [/حاسوب|كمبيوتر/u, 'حاسوب'], [/ثقافه ماليه/u, 'ثقافة مالية'],
+  [/فرنسي/u, 'لغة فرنسية'], [/اجتماعيات/u, 'اجتماعيات'], [/تربيه وطنيه|(?:^|\s)(?:ال)?وطنيه(?=\s|$)/u, 'تربية وطنية'],
+];
+const GRADE_WORDS: [RegExp, string][] = [
+  [/توجيهي|ثاني ثانوي|الثاني الثانوي/u, 'توجيهي'], [/حادي عشر|اول ثانوي|الاول الثانوي/u, 'الصف الحادي عشر'],
+  [/(?:^|\s)(?:ال|لل)?عاشر(?=\s|$)/u, 'الصف العاشر'], [/(?:^|\s)(?:ال|لل)?تاسع(?=\s|$)/u, 'الصف التاسع'], [/(?:^|\s)(?:ال|لل)?(?:ثامن|تامن)(?=\s|$)/u, 'الصف الثامن'],
+  [/(?:^|\s)(?:ال|لل)?سابع(?=\s|$)/u, 'الصف السابع'],
+];
+const BRANCH_RE = /(?:^|\s)(?:ال)?(علمي|ادبي|صناعي|زراعي|فندقي|تجاري|صحي)(?=\s|$)/u;
+const BRANCH_AR: Record<string, string> = { علمي: 'علمي', ادبي: 'أدبي', صناعي: 'صناعي', زراعي: 'زراعي', فندقي: 'فندقي', تجاري: 'تجاري', صحي: 'صحي' };
+const SEM_RE = /(?:الفصل|فصل)\s+(?:ال)?(اول|ثاني|تاني)/u;
+const TEACHER_RE = /(?:^|\s)(?:ل|لل)?(?:الأستاذة|الاستاذة|الأستاذ|الاستاذ|أستاذة|استاذة|أستاذ|استاذ|المعلمة|المعلم|مستر|مس|الدكتور|دكتور)\s+([^\s؟?!.,،]+(?:\s+[^\s؟?!.,،]+)?)/u;
+const TEACHER_STOP = /^(?:عندكم|عندك|في|بدي|لل?صف|صف|توجيهي|الفصل|فصل|رياضيات|عربي|انجليزي|فيزياء|كيمياء|احياء|علوم|مادة|ماده|تبع|للتوجيهي)$/u;
+
+function parseDossierSlots(raw: string, t: string): Partial<DossierCtx> {
+  const d: Partial<DossierCtx> = {};
+  const kind = /دوسي/u.test(t) ? 'دوسية' : /ملزم|ملازم/u.test(t) ? 'ملزمة' : /مكثف/u.test(t) ? 'مكثف' : /ملخص/u.test(t) ? 'ملخص'
+    : /اوراق عمل|ورق عمل/u.test(t) ? 'أوراق عمل' : /اسئله|امتحانات|نماذج/u.test(t) ? 'أسئلة وامتحانات' : /كتب|كتاب/u.test(t) ? 'كتب' : null;
+  if (kind) d.kind = kind;
+  for (const [re, s] of SUBJECTS) if (re.test(t)) { d.subject = s; break; }
+  for (const [re, g] of GRADE_WORDS) if (re.test(t)) { d.grade = g; break; }
+  const gnum = /(?:الصف|صف|للصف)\s+(\d{1,2})(?=\s|$)/u.exec(t);
+  if (!d.grade && gnum && +gnum[1] >= 1 && +gnum[1] <= 12) d.grade = +gnum[1] === 12 ? 'توجيهي' : `الصف ${gnum[1]}`;
+  const b = BRANCH_RE.exec(t); if (b) d.branch = BRANCH_AR[b[1]];
+  const sem = SEM_RE.exec(t); if (sem) d.semester = sem[1] === 'اول' ? 'الفصل الأول' : 'الفصل الثاني';
+  const tm = TEACHER_RE.exec(raw.replace(/[؟?!]/g, ' '));
+  if (tm) {
+    const words = tm[1].split(/\s+/).filter(Boolean);
+    while (words.length && TEACHER_STOP.test(normalizeArabic(words[words.length - 1]))) words.pop();
+    if (words.length && !TEACHER_STOP.test(normalizeArabic(words[0]))) d.teacher = words.join(' ').slice(0, 40);
+  }
+  return d;
+}
+
+const DOSSIER_Q: Record<DossierSlot, { text: string; options: string[] }> = {
+  subject: { text: 'لأي مادة؟', options: ['رياضيات', 'عربي', 'إنجليزي', 'فيزياء', 'كيمياء', 'أحياء'] },
+  grade: { text: 'لأي صف؟', options: ['توجيهي', 'الصف الحادي عشر', 'الصف العاشر', 'الصف التاسع'] },
+  semester: { text: 'لأي فصل؟', options: ['الفصل الأول', 'الفصل الثاني'] },
+};
+
+// ------------------------------------------------------------------ product helpers
+const ADULT_RE = W('شخص كبير|لشخص كبير|كبير|كبيره|لكبير|امي|ابوي|ماما|بابا|زوجي|زوجتي|صاحبي|صاحبتي|صديقي|صديقتي|لصاحبي|لصاحبتي|لصديقي|لصديقتي|معلمتي|استاذي|لمعلمتي|لاستاذي|زميلي|زميلتي');
+const KID_REC: readonly Recipient[] = ['child', 'girl', 'boy', 'baby'];
+const GIFT_OCCASIONS = new Set(['gift', 'birthday', 'success', 'eid']);
+const typeOf = (i: DiscoveryIntent) => (i.needs ?? []).map((n) => n.key).sort().join('|') || i.categories.slice().sort().join('|');
+const hasType = (i: DiscoveryIntent) => Boolean((i.needs?.length ?? 0) || i.categories.length || i.subCategories.length);
+
+function mergeProduct(prev: DiscoveryIntent | null, cur: DiscoveryIntent): DiscoveryIntent {
+  if (!prev) return cur;
+  const typeChanged = hasType(cur) && hasType(prev) && typeOf(cur) !== typeOf(prev);
+  if (typeChanged) return cur;
+  const take = hasType(cur) ? cur : prev;
+  const u = <T,>(a: readonly T[], b: readonly T[]) => [...new Set([...a, ...b])];
+  return {
+    ...prev,
+    query: `${prev.query} ${cur.query}`.slice(-300),
+    normalized: `${prev.normalized} ${cur.normalized}`.slice(-300),
+    budget: cur.budget ?? prev.budget,
+    age: cur.age ?? prev.age,
+    recipient: cur.recipient ?? prev.recipient,
+    occasions: u(prev.occasions, cur.occasions),
+    categories: take.categories,
+    subCategories: take.subCategories,
+    needs: take.needs,
+    termWords: take.termWords,
+    keywords: hasType(cur) ? cur.keywords : u(prev.keywords, cur.keywords),
+    educational: prev.educational || cur.educational,
+    wantsOffers: prev.wantsOffers || cur.wantsOffers,
+    excludeCategories: u(prev.excludeCategories, cur.excludeCategories),
+    excludeSubCategories: u(prev.excludeSubCategories, cur.excludeSubCategories),
+    provenance: { ...prev.provenance, ...cur.provenance },
+    warnings: cur.warnings,
+  };
+}
+
+const toShown = (r: DiscoveryResult): ShownProduct => ({ id: r.id, name: r.name, nameEn: r.nameEn, image: r.image, price: r.price, ageLabel: r.ageLabel });
+const RECIPIENT_AR: Record<Recipient, string> = { boy: 'لولد', girl: 'لبنت', child: 'لطفل', baby: 'لرضيع', teen: 'لمراهق', adult: 'لشخص كبير' };
+
+function productWaDetails(i: DiscoveryIntent, gift: boolean): string[] {
+  const d: string[] = [];
+  if (gift) d.push('هدية');
+  if (i.recipient) d.push(RECIPIENT_AR[i.recipient]);
+  if (i.age) d.push(`العمر: ${formatAge(i.age.min, i.age.max)}`);
+  if (i.budget?.max != null) d.push(`الميزانية: ${i.budget.maxExclusive ? 'أقل من' : 'بحدود'} ${dinars(i.budget.max)}`);
+  if (i.needs?.length) d.push(`النوع: ${i.needs.map((n) => n.label).join('، ')}`);
+  return d;
+}
+
+// ------------------------------------------------------------------ reply builders
+const reply = (r: Partial<AssistantReply> & Pick<AssistantReply, 'topic' | 'text'>): AssistantReply =>
+  ({ notes: [], products: [], question: null, actions: [], engine: 'local', ...r });
+
+function wa(k: StoreKnowledge, label: string, subject: string, details: string[] = [], footer: string | null = null, primary = true): AssistantAction {
+  return { kind: 'whatsapp', label, href: waLink(k.store.whatsappIntl, waText(subject, details, footer)), primary };
+}
+
+function infoReply(kinds: InfoKind[], k: StoreKnowledge): AssistantReply {
+  const lines: string[] = [];
+  const actions: AssistantAction[] = [];
+  const d = k.delivery;
+  for (const kind of kinds) {
+    if (kind === 'delivery') {
+      lines.push(`منوصّل طلبات المتجر لكل محافظات الأردن: داخل عمّان من ${dinars(d.ammanMin)} لـ ${dinars(d.ammanMax)} حسب المنطقة، وخارج عمّان ${dinars(d.outsideAmman)}. التوصيل العادي خلال ${d.standardHours} ساعة، وفي عمّان في توصيل سريع خلال ${d.fastHours} ساعة (+${dinars(d.fastSurchargeAmman)}) حيث يتوفر. الرسوم الدقيقة بتطلعلك بصفحة إتمام الطلب.`);
+      actions.push(wa(k, 'استفسار عن التوصيل', 'بدي أستفسر عن التوصيل لمنطقتي.', [], null, false));
+    }
+    if (kind === 'payment') lines.push('الدفع نقدًا عند الاستلام، أو تحويل CliQ (تفاصيله بتطلع بصفحة إتمام الطلب). الطلب ما بيعتبر مدفوع إلا لما توصل الحوالة للمكتبة.');
+    if (kind === 'returns') lines.push(`الإرجاع أو الاستبدال خلال ${k.returns.hours} ساعة في حال وجود عطل مصنعي فقط، بشرط يكون المنتج وتغليفه الأصلي بحالة سليمة.`);
+    if (kind === 'address') { lines.push(`عنواننا: ${k.store.addressAr}.`); actions.push({ kind: 'map', label: 'افتح الموقع على الخريطة', href: k.store.mapsUrl }); }
+    if (kind === 'hours') {
+      if (k.hours) lines.push(`ساعات الدوام: ${k.hours}.`);
+      else { lines.push('ساعات الدوام مش مسجّلة عندي، فما بقدر أأكدها. اتصل أو ابعتلنا واتساب قبل ما تيجي.'); actions.push({ kind: 'tel', label: `اتصال ${k.store.phoneLocal}`, href: `tel:+${k.store.whatsappIntl}` }); }
+    }
+    if (kind === 'contact') { lines.push(`رقم المكتبة للاتصال والواتساب: ${k.store.phoneLocal}.`); actions.push({ kind: 'tel', label: `اتصال ${k.store.phoneLocal}`, href: `tel:+${k.store.whatsappIntl}` }); }
+    if (kind === 'order') { lines.push('الطلب من الموقع: افتح المنتج ← «أضف للسلة» ← «إتمام الطلب»، وبتعبّي عنوانك وطريقة الدفع. أنا بس بساعدك تختار؛ ما بعمل طلبات ولا بغيّر سلتك.'); actions.push({ kind: 'link', label: 'تسوّق الآن', href: '/shop' }); }
+    if (kind === 'discount') { lines.push(`في خصم ${Math.round(k.volumeDiscount.rate * 100)}% لما يكون بطلبك أكثر من ${k.volumeDiscount.minItemsExclusive} قطع، وبينحسب تلقائي بصفحة إتمام الطلب. والعروض الحالية بصفحة العروض.`); actions.push({ kind: 'link', label: 'العروض', href: '/shop?filter=Offers' }); }
+    if (kind === 'privacy') lines.push('بياناتك بتنستخدم بس لإتمام الطلب وتوصيله. وأنا كمساعد ما بحفظ محادثتك؛ بتنمسح لما تسكّر الصفحة.');
+  }
+  return reply({ topic: 'info', text: lines.join('\n'), actions: dedupe(actions) });
+}
+
+function dedupe(a: AssistantAction[]): AssistantAction[] {
+  const seen = new Set<string>();
+  return a.filter((x) => (seen.has(x.label) ? false : (seen.add(x.label), true)));
+}
+
+function serviceReply(s: ServiceCtx, k: StoreKnowledge, opts: { deliveryAsked: boolean; priceAsked: boolean }): AssistantReply {
+  if (!s.kind) {
+    return reply({ topic: 'service', text: 'أكيد بساعدك. شو بدك بالزبط؟', question: SERVICE_Q.kind,
+      actions: [wa(k, 'استفسار على واتساب', 'بدي أستفسر عن خدمات الطباعة والتصوير.', [], null, false)] });
+  }
+  const name = serviceName(k, s.kind);
+  const info = s.kind === 'giftWrap' ? { available: 'unknown' as const, priceNote: null, note: null } : k.services[s.kind];
+  const lines: string[] = [];
+  const notes: string[] = [];
+  const first = s.introduced !== s.kind;
+  if (first || opts.priceAsked) {
+    if (info.available === 'yes') lines.push(`أكيد، عنا ${name}.`);
+    else if (info.available === 'no') lines.push(`للأسف ${name} مش متوفرة عنا حاليًا.`);
+    else lines.push(`خدمة «${name}» مش مسجّلة عندي كخدمة مؤكدة، فما بقدر أأكدلك توفرها أو سعرها. المكتبة بتأكدلك على واتساب، والسعر بتأكده قبل التنفيذ.`);
+    if (info.available === 'yes' && info.note) notes.push(info.note);
+    // "عندكم تغليف أو تجليد؟": answer the second finishing service too
+    if (s.kind === 'lamination' || s.kind === 'binding') {
+      for (const f of s.finishing.filter((x) => x !== s.kind)) {
+        const o = k.services[f];
+        lines.push(o.available === 'yes' ? `وعنا كمان ${o.nameAr}${o.priceNote ? ` (${o.priceNote})` : ''}.` : o.available === 'no' ? `أما ${o.nameAr} فمش متوفرة حاليًا.` : `و«${o.nameAr}» كمان مش مؤكدة عندي — بتسألها بنفس رسالة الواتساب.`);
+      }
+    }
+  }
+  if (info.available !== 'no') {
+    if (info.available === 'yes' && info.priceNote) { if (first || opts.priceAsked) lines.push(`السعر حسب المكتبة: ${info.priceNote}. السعر النهائي بتأكده المكتبة قبل التنفيذ.`); }
+    else if ((first || opts.priceAsked) && info.available === 'yes') lines.push('السعر بتأكده المكتبة قبل التنفيذ.');
+  }
+  if (opts.deliveryAsked || s.fulfilment === 'delivery') {
+    const push = (x: string) => (opts.deliveryAsked && first ? lines.unshift(x) : lines.push(x));
+    if (k.printDelivery === 'yes') push('توصيل الأوراق المطبوعة متاح، والمكتبة بتأكدلك الرسوم والموعد.');
+    else if (k.printDelivery === 'no') push('توصيل الأوراق المطبوعة مش متاح حاليًا؛ بتقدر تستلمها من المكتبة.');
+    else push('توصيل الأوراق المطبوعة مش مؤكد عندي؛ المكتبة بتحكيلك إذا ممكن وكم الرسوم. (رسوم التوصيل المكتوبة بالموقع هي لطلبات المنتجات.)');
+  }
+  const summary = serviceSummary(s, k);
+  if (!first && summary.length) lines.push(`تمام 👍 لحد هلّق: ${summary.filter((x) => !x.startsWith('الخدمة')).join('، ')}.`);
+  let question: AssistantReply['question'] = null;
+  if (info.available !== 'no' && s.kind !== 'giftWrap') {
+    const next = SERVICE_PLAN[s.kind].find((slot) => s[slot as keyof ServiceCtx] == null && !s.asked.includes(slot));
+    if (next) question = next === 'pages' && s.kind === 'photoPrint' ? PHOTO_COUNT_Q : SERVICE_Q[next];
+  }
+  const fileKinds = s.kind === 'print' || s.kind === 'photoPrint';
+  if (fileKinds && first) notes.push('الموقع ما بيستلم ولا بيحفظ ملفك: لما تفتح واتساب بترفق الملف (PDF أو Word أو صورة) إنت بنفسك وبتبعته.');
+  if (s.kind === 'idCopy' && first) notes.push('ما في داعي ترفع هويتك أو وثائقك عالموقع. الأفضل تجيب الأصل عالمكتبة، أو تبعتها على واتساب إذا إنت مرتاح.');
+  if (s.kind === 'copy' && first) notes.push('تصوير الأوراق بيكون من الأصل بالمكتبة؛ وإذا عندك نسخة إلكترونية بتقدر تبعتها على واتساب كطباعة.');
+  if (first) notes.push('ما في إشي بيتأكد (التنفيذ أو الموعد أو التوصيل) إلا لما ترد عليك المكتبة.');
+  const label = fileKinds ? 'إرسال الملف على واتساب' : s.kind === 'copy' || s.kind === 'idCopy' ? 'استفسار عن التصوير على واتساب' : 'استفسار على واتساب';
+  const subject = fileKinds ? `بدي ${name}، ورح أرفق الملف هون.` : `بدي أستفسر عن ${name}.`;
+  const actions = [wa(k, label, subject, summary.filter((x) => !x.startsWith('الخدمة')), info.available === 'yes' && info.priceNote ? null : 'بدي أعرف السعر قبل التنفيذ لو سمحت.')];
+  return reply({ topic: 'service', text: lines.join('\n') || 'تمام 👍', notes, question, actions });
+}
+
+function dossierReply(d: DossierCtx, ctx: AssistantContext): AssistantReply {
+  const k = ctx.knowledge;
+  const found = findDossierProducts(d, ctx.products);
+  const what = [d.kind ?? 'دوسية', d.subject, d.grade, d.branch ? `فرع ${d.branch}` : null, d.semester, d.teacher ? `الأستاذ/ة ${d.teacher}` : null].filter(Boolean).join(' – ');
+  const details = [d.kind ? `النوع: ${d.kind}` : null, d.subject ? `المادة: ${d.subject}` : null, d.grade ? `الصف: ${d.grade}` : null, d.branch ? `الفرع: ${d.branch}` : null,
+    d.semester ? `الفصل: ${d.semester}` : null, d.teacher ? `الأستاذ/ة: ${d.teacher}` : null].filter((x): x is string => Boolean(x));
+  const notes = d.introduced ? [] : ['بنبيع بس المواد اللي المكتبة مخوّلة تبيعها؛ ما منقدر نوعد بنسخ مواد محمية بحقوق نشر.'];
+  if (found.length) {
+    return reply({ topic: 'dossier', text: `هاي اللي لقيته على الموقع ويطابق «${what}»:`, products: found, notes,
+      actions: [wa(k, 'استفسار عن توفر دوسية', 'بدي أستفسر عن توفر:', details, null, false)] });
+  }
+  const lines = [`ما عندي «${what}» مسجّلة على الموقع هلّق، فما بقدر أحكيلك إنها موجودة.`];
+  if (k.dossiers.available === 'yes' && k.dossiers.note) lines.push(k.dossiers.note);
+  const next = (['subject', 'grade', 'semester'] as DossierSlot[]).find((s) => !d[s] && !d.asked.includes(s));
+  if (next) lines.push('احكيلي كمان تفصيلة عشان أجهزلك رسالة الاستفسار:');
+  else lines.push('جهّزتلك رسالة واتساب فيها التفاصيل، والمكتبة بتأكدلك التوفر والسعر.');
+  return reply({ topic: 'dossier', text: lines.join('\n'), notes, question: next ? DOSSIER_Q[next] : null,
+    actions: [wa(k, 'استفسار عن توفر دوسية', 'بدي أستفسر إذا متوفر عندكم:', details.length ? details : ['دوسيات / ملازم'])] });
+}
+
+const DOSSIER_NAME_RE = /دوسي|ملزم|ملازم|مكثف|ملخص|اوراق عمل|اسئله وزاره|امتحانات/u;
+function findDossierProducts(d: DossierCtx, products: readonly unknown[]): ShownProduct[] {
+  const out: ShownProduct[] = [];
+  for (const p of products as Record<string, unknown>[]) {
+    if (!p || typeof p !== 'object') continue;
+    const text = norm(`${p.name ?? ''} ${p.nameEn ?? ''} ${p.description ?? ''}`);
+    const name = norm(`${p.name ?? ''}`);
+    if (!DOSSIER_NAME_RE.test(name)) continue;
+    if (d.subject && !SUBJECTS.some(([re, s]) => s === d.subject && re.test(text))) continue;
+    if (d.grade && !GRADE_WORDS.some(([re, g]) => g === d.grade && re.test(text))) continue;
+    const price = Number(p.price); const stock = Number(p.stock);
+    if (!(price > 0) || !(stock > 0)) continue;
+    out.push({ id: String(p.id), name: String(p.name), nameEn: String(p.nameEn ?? ''), image: String(p.image ?? ''), price, ageLabel: null });
+    if (out.length >= RESULT_LIMIT) break;
+  }
+  return out;
+}
+
+async function productReply(pc: ProductCtx, ctx: AssistantContext, rawText: string, fresh: boolean): Promise<AssistantReply> {
+  const k = ctx.knowledge;
+  const i = pc.intent;
+  const kid = i.recipient ? KID_REC.includes(i.recipient) : false;
+  // a gift with nobody / no type: ask for whom (budget alone is not enough to suggest something sensible)
+  if (pc.gift && !i.recipient && !i.age && !hasType(i) && !i.keywords.length && !pc.asked.includes('recipient')) {
+    pc.asked.push('recipient');
+    return reply({ topic: 'product', text: `حلو! ${i.budget?.max != null ? `ميزانيتك ${i.budget.maxExclusive ? 'أقل من' : 'بحدود'} ${dinars(i.budget.max)}. ` : ''}لمين الهدية؟`,
+      question: { text: 'لمين الهدية؟', options: ['لبنت', 'لولد', 'لطفل صغير', 'لشخص كبير'] } });
+  }
+  // a child with no age: ask (age decides what is safe and suitable)
+  if (kid && i.recipient !== 'baby' && !i.age && (pc.gift || i.categories.includes('Games') || !hasType(i)) && !pc.asked.includes('age')) {
+    pc.asked.push('age');
+    const who = i.recipient === 'girl' ? 'عمرها' : 'عمره';
+    return reply({ topic: 'product', text: `تمام. قديش ${who}؟`, question: { text: `قديش ${who}؟`, options: ['عمر سنة', 'عمر سنتين', '3 سنين', '4-5 سنين', '6-8 سنين', '9-12 سنة'] } });
+  }
+  let resp;
+  let engine: AssistantReply['engine'] = 'local';
+  if (fresh && ctx.provider) {
+    resp = await discoverProducts(rawText, ctx.products, { provider: ctx.provider, limit: RESULT_LIMIT + 4, ages: ctx.ages });
+    if (resp.engine === 'ai+local') engine = 'ai+local';
+    if (resp.intent) pc.intent = resp.intent;
+  } else {
+    resp = discoverWithIntent(i, ctx.products, { limit: RESULT_LIMIT + 4, ages: ctx.ages });
+  }
+  let results = resp.results;
+  // free words only ("سكوتر كهربائي"): every word must be in the product's own text — no unrelated "closest" items
+  const intent = resp.intent ?? i;
+  if (!hasType(intent) && intent.keywords.length && !intent.aiHints?.categories.length) {
+    const { items } = buildCatalog(ctx.products, ctx.ages ?? {});
+    const byId = new Map(items.map((x) => [x.id, x]));
+    results = results.filter((r) => { const it = byId.get(r.id); return it && intent.keywords.every((w) => it.textWords.has(w) || it.nameWords.has(w)); });
+  }
+  results = pickForCustomer(results, intent, pc.gift);
+  const waDetails = productWaDetails(intent, pc.gift);
+  if (results.length) {
+    const actions: AssistantAction[] = [{ kind: 'link', label: 'تسوّق الآن', href: shopHref(intent) }];
+    if (resp.suggestWhatsApp) actions.push(wa(k, 'اسأل المكتبة على واتساب', 'بدي مساعدة باختيار:', waDetails.length ? waDetails : [rawText], null, false));
+    const prefix = pc.gift && i.recipient ? `هدايا ${RECIPIENT_AR[i.recipient]}: ` : '';
+    return reply({ topic: 'product', text: `${prefix}${resp.message}`, products: results.map(toShown), question: resp.clarification ? { text: resp.clarification.question, options: resp.clarification.options } : null, actions, engine,
+      notes: pc.gift && !i.budget ? ['إذا عندك ميزانية معيّنة احكيلي وبضبطلك الاقتراحات.'] : [] });
+  }
+  // nothing confirmed
+  let text = resp.message;
+  if (resp.clarification) return reply({ topic: 'product', text, question: { text: resp.clarification.question, options: resp.clarification.options }, engine });
+  if (intent.age && (kid || intent.categories.includes('Games') || pc.gift)) {
+    text = `ما عندي لسا لعبة أو هدية عمرها المناسب مؤكد من بيانات العبوة لعمر ${formatAge(intent.age.min, intent.age.max)}${intent.budget?.max != null ? ` وضمن ${dinars(intent.budget.max)}` : ''}، وما بحب أخمّن بموضوع يخص الأمان. المكتبة بتقترح عليك من المحل.`;
+  } else if (!hasType(intent) && intent.keywords.length) {
+    text = `ما لقيت «${askedThing(rawText)}» بين منتجات الموقع المتوفرة هلّق.`;
+  }
+  const actions: AssistantAction[] = [wa(k, 'اسأل المكتبة على واتساب', pc.gift ? 'بدي اقتراح هدية:' : 'بدي أستفسر عن توفر:', waDetails.length ? waDetails : [rawText.trim().slice(0, 120)])];
+  if (intent.age || pc.gift) actions.push({ kind: 'link', label: 'تصفّح الألعاب', href: '/shop?category=Games' });
+  return reply({ topic: 'product', text, actions, engine });
+}
+
+/** the asked thing without the polite lead words ("بدي", "عندكم") */
+function askedThing(raw: string): string {
+  return raw.replace(/[؟?!.]+/g, ' ').trim().replace(/^(?:(?:انا|طيب|لو سمحت|ممكن|هل|بدي|بدنا|عندكم|في عندكم|فيه|بتبيعو|بتبيعوا|موجود|متوفر)\s+)+/u, '').trim().slice(0, 60);
+}
+
+/** gift floor: a "gift" is not a 0.25 eraser. Under a budget, at least 30 % of it; without a budget, at least 1.5 JOD */
+export const GIFT_MIN_SHARE = 0.3;
+export const GIFT_MIN_JOD = 1.5;
+const GIFT_CATS = new Set(['Gifts', 'Games', 'BabyGear', 'ArtSupplies', 'EducationalCards', 'Bags']);
+
+/**
+ * 2–4 suggestions the customer can act on:
+ *   - several asked types ("دفاتر وألوان"): taken in turn from each type, so one type never fills the list
+ *   - a gift: no cheap consumables (price floor), gift-type categories first, then closest to the budget
+ * Only re-orders / drops the engine's confirmed results — never adds a product.
+ */
+function pickForCustomer(results: DiscoveryResult[], i: DiscoveryIntent, gift: boolean): DiscoveryResult[] {
+  let list = results;
+  if (gift && !hasType(i)) {
+    const max = i.budget?.max ?? null;
+    const floor = max != null ? Math.max(0.5, max * GIFT_MIN_SHARE) : GIFT_MIN_JOD;
+    // only cheap consumables left (glue, an eraser): that is not a gift — say so honestly instead
+    list = list.filter((r) => r.price >= floor);
+    const target = max ?? 0;
+    list = [...list].sort((a, b) => (Number(GIFT_CATS.has(b.category)) - Number(GIFT_CATS.has(a.category)))
+      || (max != null ? Math.abs(target - a.price) - Math.abs(target - b.price) : b.price - a.price));
+  }
+  const needs = [...new Set(list.map((r) => r.forNeed).filter(Boolean))];
+  if (needs.length > 1) {
+    const queues = needs.map((n) => list.filter((r) => r.forNeed === n));
+    const out: DiscoveryResult[] = [];
+    for (let k = 0; out.length < RESULT_LIMIT && queues.some((q) => q.length > k); k++) for (const q of queues) if (q[k] && out.length < RESULT_LIMIT) out.push(q[k]);
+    return out;
+  }
+  return list.slice(0, RESULT_LIMIT);
+}
+
+function shopHref(i: DiscoveryIntent): string {
+  const c = i.needs?.[0]?.category ?? i.categories[0];
+  return c ? `/shop?category=${encodeURIComponent(c)}` : '/shop';
+}
+
+// ------------------------------------------------------------------ main entry
+export async function handleMessage(session: AssistantSession, rawInput: string, ctx: AssistantContext): Promise<{ session: AssistantSession; reply: AssistantReply }> {
+  let raw: string;
+  try { raw = validateQuery(rawInput); } catch (e) {
+    const msg = e instanceof DiscoveryInputError ? e.message : 'ما فهمت عليك.';
+    return { session, reply: reply({ topic: 'help', text: msg }) };
+  }
+  const s: AssistantSession = structuredCloneSafe(session);
+  s.turns += 1;
+  if (s.turns > MAX_TURNS) {
+    return { session: newSession(), reply: reply({ topic: 'help', text: 'المحادثة طوّلت؛ بلّشت محادثة جديدة. شو بتحب؟', question: { text: 'شو بتحب؟', options: [...START_OPTIONS] } }) };
+  }
+  const t = norm(raw);
+  const k = ctx.knowledge;
+
+  if (RESET_RE.test(` ${t} `)) {
+    return { session: newSession(), reply: reply({ topic: 'help', text: 'تمام، بلّشنا من جديد. كيف بقدر أساعدك؟', question: { text: 'شو بتحب؟', options: [...START_OPTIONS] } }) };
+  }
+
+  // 1) dossiers / school material
+  const dossierWords = has(t, DOSSIER_RE) || DOSSIER_PHRASE_RE.test(t) || /^دوسيات وتوجيهي$/.test(t);
+  if (dossierWords) {
+    const prev = s.focus === 'dossier' && s.dossier ? s.dossier : null;
+    const d: DossierCtx = prev ?? { kind: null, subject: null, grade: null, branch: null, teacher: null, semester: null, asked: [], introduced: false };
+    Object.assign(d, stripUndef(parseDossierSlots(raw, t)));
+    const r = dossierReply(d, ctx);
+    d.introduced = true; if (r.question) d.asked.push((Object.keys(DOSSIER_Q) as DossierSlot[]).find((x) => DOSSIER_Q[x] === r.question) ?? 'subject');
+    s.dossier = d; s.focus = 'dossier';
+    return { session: s, reply: r };
+  }
+
+  // 2) services (printing, copying…)
+  const svc = detectService(t) ?? (/^طباعه او تصوير$/.test(t) ? 'generic' : null);
+  const info = detectInfo(t);
+  const priceAsked = /سعر|قديش|بكم|كم حق|كم بتاخذو|التكلفه|تكلفه|price/u.test(t);
+  if (svc) {
+    const prev = s.service;
+    const kind = svc === 'generic' ? (prev?.kind ?? null) : svc;
+    const sameKind = prev && (prev.kind === kind || svc === 'generic');
+    const sc: ServiceCtx = sameKind && prev ? prev : { kind: null, pages: null, copies: null, color: null, size: null, sides: null, finishing: [], fulfilment: null, fileType: null, asked: [], introduced: null };
+    sc.kind = kind;
+    Object.assign(sc, stripUndef(parseServiceSlots(t, null)));
+    if (kind === 'print' || kind === 'photoPrint') sc.finishing = sc.finishing.filter(Boolean);
+    const r = serviceReply(sc, k, { deliveryAsked: info.includes('delivery'), priceAsked });
+    sc.introduced = sc.kind; markAsked(sc, r);
+    s.service = sc; s.focus = 'service';
+    return { session: s, reply: r };
+  }
+
+  // 3) follow-up answers for the topic in focus
+  if (s.focus === 'service' && s.service) {
+    const last = s.service.asked[s.service.asked.length - 1] ?? null;
+    const slots = stripUndef(parseServiceSlots(t, last));
+    const fromQuestion = /^(?:طباعه ملف|تصوير اوراق|تصوير هويه|طباعه صور)$/.test(t);
+    if (Object.keys(slots).length || fromQuestion) {
+      Object.assign(s.service, slots);
+      const r = serviceReply(s.service, k, { deliveryAsked: slots.fulfilment === 'delivery', priceAsked });
+      markAsked(s.service, r);
+      return { session: s, reply: r };
+    }
+    if (priceAsked && !info.length) {
+      return { session: s, reply: serviceReply(s.service, k, { deliveryAsked: false, priceAsked: true }) };
+    }
+  }
+  if (s.focus === 'dossier' && s.dossier) {
+    const slots = stripUndef(parseDossierSlots(raw, t));
+    if (Object.keys(slots).length) {
+      Object.assign(s.dossier, slots);
+      const r = dossierReply(s.dossier, ctx);
+      if (r.question) s.dossier.asked.push((Object.keys(DOSSIER_Q) as DossierSlot[]).find((x) => DOSSIER_Q[x] === r.question) ?? 'subject');
+      return { session: s, reply: r };
+    }
+  }
+
+  // 4) store information
+  if (/^التوصيل والدفع$/.test(t)) return { session: s, reply: infoReply(['delivery', 'payment'], k) };
+  if (info.length) {
+    // "بتوصلوا الأوراق المطبوعة؟" while talking about printing -> the printing answer
+    if (info.includes('delivery') && s.focus === 'service' && s.service) {
+      s.service.fulfilment = 'delivery';
+      return { session: s, reply: serviceReply(s.service, k, { deliveryAsked: true, priceAsked: false }) };
+    }
+    return { session: s, reply: infoReply(info, k) };
+  }
+  const faq = matchFaq(t, k);
+  if (faq) return { session: s, reply: reply({ topic: 'info', text: faq }) };
+
+  // 5) products / gifts
+  let parsed: DiscoveryIntent | null = null;
+  try { parsed = parseDiscoveryQuery(raw); } catch { parsed = null; }
+  if (parsed && !parsed.recipient && ADULT_RE.test(` ${t} `)) {
+    // the person words ("شخص كبير", "صاحبي") are the recipient, not product words to search for
+    const keywords = parsed.keywords.filter((w) => !ADULT_RE.test(` ${w} `) && !/^(?:شخص|لشخص|كبير|كبيره)$/u.test(w));
+    parsed = { ...parsed, recipient: 'adult', keywords, provenance: { ...parsed.provenance, recipient: 'stated' } };
+  }
+  if (parsed && /^لطفل صغير$/.test(t)) parsed = { ...parsed, recipient: 'child' };
+  const greet = GREET_RE.test(` ${t} `);
+  const thanks = THANKS_RE.test(` ${t} `);
+  if (parsed && hasSignal(parsed) && !(greet && !parsed.keywords.filter((w) => !GREET_RE.test(` ${w} `)).length && !hasType(parsed) && !parsed.budget && !parsed.age && !parsed.recipient)) {
+    const gift = GIFT_RE.test(` ${t} `) || parsed.occasions.some((o) => GIFT_OCCASIONS.has(o));
+    // continue the current request only with a DETAIL (for whom, age, budget, a describing word) — or a type for a
+    // gift that had none ("بدي هدية" -> "لعبة"). A new gift / a different type starts a new request.
+    const prev = s.focus === 'product' ? s.product : null;
+    const continuing = Boolean(prev) && (
+      (!hasType(parsed) && !gift)
+      || (gift && prev!.gift && !hasType(parsed))
+      || (hasType(parsed) && !gift && prev!.gift && !hasType(prev!.intent))
+      || (hasType(parsed) && hasType(prev!.intent) && typeOf(parsed) === typeOf(prev!.intent) && !gift)
+    );
+    const pc: ProductCtx = continuing && s.product
+      ? { intent: mergeProduct(s.product.intent, parsed), gift: s.product.gift || gift, asked: s.product.asked }
+      : { intent: parsed, gift, asked: [] };
+    s.product = pc; s.focus = 'product';
+    const r = await productReply(pc, ctx, raw, !continuing);
+    return { session: s, reply: r };
+  }
+  if (thanks) return { session: s, reply: reply({ topic: 'greeting', text: 'العفو، تحت أمرك 🌷 إذا بدك إشي ثاني احكيلي.' }) };
+  if (greet) return { session: s, reply: reply({ topic: 'greeting', text: `أهلا وسهلا بمكتبة دير شرف العلمية 🌷 كيف بقدر أساعدك؟`, question: { text: 'شو بتحب؟', options: [...START_OPTIONS] } }) };
+  return { session: s, reply: reply({ topic: 'help', text: 'ما فهمت عليك منيح. بتقدر تسألني عن منتج أو هدية، أو طباعة وتصوير، أو دوسيات، أو التوصيل والدفع.',
+    question: { text: 'شو بتحب؟', options: [...START_OPTIONS] }, actions: [wa(k, 'احكي مع المكتبة على واتساب', 'عندي سؤال:', [raw.slice(0, 200)], null, false)] }) };
+}
+
+function matchFaq(t: string, k: StoreKnowledge): string | null {
+  for (const f of k.faq) {
+    const q = norm(f.q).split(' ').filter((w) => w.length >= 3);
+    if (q.length && q.filter((w) => t.includes(w)).length >= Math.max(2, Math.ceil(q.length * 0.6))) return f.a;
+  }
+  return null;
+}
+
+function markAsked(sc: ServiceCtx, r: AssistantReply): void {
+  if (!r.question) return;
+  const slot = r.question === PHOTO_COUNT_Q ? 'pages' : (Object.keys(SERVICE_Q) as ServiceSlot[]).find((x) => SERVICE_Q[x] === r.question);
+  if (slot && !sc.asked.includes(slot)) sc.asked.push(slot);
+}
+
+function stripUndef<T extends object>(o: T): Partial<T> {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== null)) as Partial<T>;
+}
+
+function structuredCloneSafe<T>(o: T): T {
+  return JSON.parse(JSON.stringify(o)) as T;
+}

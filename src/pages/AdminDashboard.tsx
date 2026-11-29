@@ -50,6 +50,7 @@ import { WHEEL_ENABLED } from '../services/wheel';
 // prize wheel settings tab: TEST builds only (VITE_WHEEL_MODE=test); not part of a production bundle's render tree
 const WheelAdmin = WHEEL_ENABLED ? React.lazy(() => import('../components/wheel/WheelAdmin')) : null;
 const AdminReviewsPanel = React.lazy(() => import('../components/reviews/AdminReviewsPanel'));
+const AssistantKnowledgeAdmin = React.lazy(() => import('../components/AssistantKnowledgeAdmin'));
 import AdminReviewLink from '../components/reviews/AdminReviewLink';
 import { looksVerifiedOrder } from '../services/verifiedReviews';
 
@@ -212,7 +213,7 @@ const AdminDashboard: React.FC = () => {
     }
   }, [user, navigate, showToast]);
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'products' | 'orders' | 'settings' | 'wheel' | 'reviews'>('overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'products' | 'orders' | 'settings' | 'wheel' | 'reviews' | 'assistant'>('overview');
   
   const [isDragging, setIsDragging] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -903,6 +904,16 @@ const AdminDashboard: React.FC = () => {
             <span aria-hidden="true">★</span> التقييمات
           </button>
 
+          <button
+            onClick={() => setActiveTab('assistant')}
+            data-testid="admin-tab-assistant"
+            className={`pb-4 px-2 font-bold transition-colors whitespace-nowrap flex items-center gap-2 ${
+              activeTab === 'assistant' ? 'text-secondary-DEFAULT border-b-2 border-secondary-DEFAULT' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <span aria-hidden="true">💬</span> المساعد
+          </button>
+
           {WheelAdmin && (
             <button
               onClick={() => setActiveTab('wheel')}
@@ -919,6 +930,12 @@ const AdminDashboard: React.FC = () => {
         {activeTab === 'reviews' && (
           <React.Suspense fallback={<p className="p-6 text-slate-500">…</p>}>
             <AdminReviewsPanel products={products || []} />
+          </React.Suspense>
+        )}
+
+        {activeTab === 'assistant' && (
+          <React.Suspense fallback={<p className="p-6 text-slate-500">…</p>}>
+            <AssistantKnowledgeAdmin />
           </React.Suspense>
         )}
 
