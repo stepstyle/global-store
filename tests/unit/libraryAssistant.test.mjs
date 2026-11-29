@@ -365,3 +365,40 @@ test('a detail continues the current request; a different type starts a new one'
   const c = await chat(['بدي هدية', 'لعبة']);
   assert.ok(c.session.product.gift && c.session.product.intent.categories.includes('Games'), 'a type completes a gift that had none');
 });
+
+// ---------------------------------------------------------------- review 2026-11-30
+import { rejectedReason } from '../../src/services/assistant/knowledge.ts';
+test('public knowledge: phone numbers, e-mails and links in the owner text are refused', () => {
+  for (const s of ['اتصل على 0791234567', 'راسلنا x@y.com', 'www.example.com', 'https://a.b', '+962 79 123 4567', 'رقمي ٠٧٩١٢٣٤٥٦٧']) assert.ok(rejectedReason(s), s);
+  for (const s of ['5 قروش للورقة أبيض وأسود', 'السبت–الخميس 9–9', 'A4 وجهين 10 قروش', 'التجليد خلال 24 ساعة']) assert.equal(rejectedReason(s), null, s);
+  const o = sanitizeKnowledgeOverride({ hours: 'كلمنا 0791234567', services: { print: { available: 'yes', note: 'ايميل a@b.co' } } });
+  assert.equal(o.hours, null);
+  assert.equal(o.services.print.note, null);
+});
+
+test('a service marked unavailable never invites to send a file', async () => {
+  const knowledge = mergeKnowledge({ services: { print: { available: 'no' } } });
+  const { last } = await chat(['بدي أطبع PDF'], { knowledge });
+  assert.match(last.text, /مش متوفرة عنا حاليًا/);
+  assert.notEqual(waOf(last).label, 'إرسال الملف على واتساب');
+  assert.ok(!last.notes.some((n) => /بترفق الملف/.test(n)));
+});
+
+test('no reply ever says a service is available while it is unconfirmed (every service, several phrasings)', async () => {
+  const asks = ['عندكم طباعة؟', 'عندكم تصوير؟', 'بدي أصور هوية', 'بدي أطبع صور', 'عندكم تغليف؟', 'عندكم تجليد؟', 'عندكم سكانر؟', 'بتوصلوا المطبوعات؟', 'قديش سعر الطباعة؟'];
+  for (const q of asks) {
+    const { last } = await chat([q]);
+    assert.equal(last.topic, 'service', q);
+    assert.doesNotMatch(last.text, /أكيد، عنا|متاح،|متوفرة عنا\b(?! حاليًا)/, q);
+    assert.match(last.text, /مش مسجّلة عندي كخدمة مؤكدة|مش مؤكد عندي/, q);
+  }
+});
+
+test('English input is understood for products, services and delivery (answers in Arabic)', async () => {
+  assert.equal((await chat(['do you print pdf files?'])).last.topic, 'service');
+  assert.equal((await chat(['photocopy'])).last.topic, 'service');
+  assert.equal((await chat(['delivery fees'])).last.topic, 'info');
+  const n = await chat(['notebooks']);
+  assert.ok(n.last.products.length >= 1);
+  assertRealProducts(n.last);
+});

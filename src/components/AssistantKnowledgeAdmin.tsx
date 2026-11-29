@@ -6,7 +6,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { getFirestoreDb } from '../services/firebase';
-import { DEFAULT_KNOWLEDGE, SERVICE_IDS, mergeKnowledge, missingOwnerInfo, sanitizeKnowledgeOverride, MAX_TEXT, MAX_FAQ, type Availability, type KnowledgeOverride, type ServiceId } from '../services/assistant/knowledge.ts';
+import { DEFAULT_KNOWLEDGE, SERVICE_IDS, mergeKnowledge, missingOwnerInfo, sanitizeKnowledgeOverride, rejectedReason, MAX_TEXT, MAX_FAQ, type Availability, type KnowledgeOverride, type ServiceId } from '../services/assistant/knowledge.ts';
 import { KNOWLEDGE_COLLECTION, KNOWLEDGE_DOC, invalidateAssistantKnowledge } from '../services/assistant/knowledgeSource.ts';
 
 type Svc = { available: Availability; priceNote: string; note: string };
@@ -59,6 +59,15 @@ const AssistantKnowledgeAdmin: React.FC = () => {
   const save = async () => {
     const db = getFirestoreDb();
     if (!db) { setState({ kind: 'error', msg: 'الحفظ غير متاح في نسخة الاختبار.' }); return; }
+    // the document is public: refuse (do not silently drop) text with a link, e-mail or phone number
+    const texts: [string, string][] = [['ساعات الدوام', form.hours], ['ملاحظة الدوسيات', form.dossiers.note],
+      ...SERVICE_IDS.flatMap((id) => [[`سعر ${d.services[id].nameAr}`, form.services[id].priceNote], [`ملاحظة ${d.services[id].nameAr}`, form.services[id].note]] as [string, string][]),
+      ...form.faq.flatMap((f, i) => [[`السؤال ${i + 1}`, f.q], [`الجواب ${i + 1}`, f.a]] as [string, string][])];
+    const bad = texts.map(([label, v]) => [label, v.trim() ? rejectedReason(v) : null]).filter(([, r]) => r) as [string, string][];
+    if (bad.length) {
+      setState({ kind: 'error', msg: `لم يُحفظ: هذه المعلومات تظهر للزبائن، فاحذف منها ${bad.map(([l, r]) => `${r} (${l})`).join('، ')}. رقم المكتبة يُعرض تلقائيًا.` });
+      return;
+    }
     setState({ kind: 'saving' });
     try {
       await setDoc(doc(db, KNOWLEDGE_COLLECTION, KNOWLEDGE_DOC), toOverride(form));

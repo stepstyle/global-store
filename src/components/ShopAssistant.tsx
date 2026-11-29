@@ -33,6 +33,8 @@ try { provider = AI_URL ? createRemoteIntentProvider({ endpoint: AI_URL }) : nul
 const HIDDEN_ON = /^\/(checkout|cart|login|admin|order-success|my-orders|tracking|contact)/;
 // product page on PHONES: the round button sat on the quantity (+) control of the first screen
 const PHONE_HIDDEN_ON = /^\/(product\/|checkout)/;
+// English site: the start buttons are labelled in English and still send the Arabic request the engine understands
+const START_EN: Record<string, string> = { 'بدي هدية': 'A gift', 'طباعة أو تصوير': 'Printing / copying', 'دوسيات وتوجيهي': 'Dossiers / Tawjihi', 'التوصيل والدفع': 'Delivery & payment' };
 // the slim edge tab used when the round button has no free spot (px; must match the classes below)
 const TAB_W = 14;
 const TAB_H = 64;
@@ -59,6 +61,7 @@ const ShopAssistant: React.FC = () => {
   const { products, language, isCartOpen } = useCart() as any;
   const { pathname } = useLocation();
   const isAr = (language ?? 'ar') === 'ar';
+  const L = (ar: string, en: string) => (isAr ? ar : en);
   const [open, setOpen] = useState(false);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -84,12 +87,25 @@ const ShopAssistant: React.FC = () => {
       const el = launcherRef.current;
       // (a position:fixed element has no offsetParent: visibility is checked with its boxes instead)
       if (!el || !el.getClientRects().length) return;
-      if (lift.mode === 'button') { const r = el.getBoundingClientRect(); buttonBox.current = { left: r.left, right: r.right, top: r.top + lift.y, height: r.height }; }
+      // the button's home position is measured only while it sits there (no transform, no running transition):
+      // measuring it while it moves gave a wrong base and made it jump back and forth
+      if (lift.mode === 'button' && lift.y === 0 && !el.getAnimations?.().length) { const r = el.getBoundingClientRect(); buttonBox.current = { left: r.left, right: r.right, top: r.top, height: r.height }; }
       const b = buttonBox.current;
       if (!b) return;
+      // another fixed layer (cookie banner, a bottom bar…): the launcher would be hidden under it or sit on it
+      const inOverlay = (n: Element | null) => {
+        for (let e = n; e && e !== document.body; e = e.parentElement) {
+          const p = getComputedStyle(e).position;
+          if (p === 'fixed' || p === 'sticky') return true;
+        }
+        return false;
+      };
       const covers = (left: number, right: number, top: number, bottom: number) => {
         const pts: [number, number][] = [[left + 3, top + 3], [right - 3, top + 3], [left + 3, bottom - 3], [right - 3, bottom - 3], [(left + right) / 2, (top + bottom) / 2]];
-        return pts.some(([x, y]) => document.elementsFromPoint(x, y).some((n) => !el.contains(n) && (n as Element).closest?.(INTERACTIVE) && !(n as Element).closest('[data-testid="assistant-panel"]')));
+        return pts.some(([x, y]) => {
+          const stack = document.elementsFromPoint(x, y).filter((n) => !el.contains(n) && !n.closest('[data-testid="assistant-panel"]'));
+          return stack.some((n) => n.closest(INTERACTIVE)) || inOverlay(stack[0] ?? null);
+        });
       };
       const y = [0, 64, 128, 192].find((dy) => !covers(b.left, b.right, b.top - dy, b.top - dy + b.height));
       let next: typeof lift;
@@ -102,14 +118,15 @@ const ShopAssistant: React.FC = () => {
       }
       if (next.y !== lift.y || next.mode !== lift.mode) setLift(next);
     };
-    const onMove = () => { if (!frame) frame = requestAnimationFrame(check); };
+    // a plain timer (not requestAnimationFrame: WebKit can stop firing frames, which froze the check for good)
+    const onMove = () => { if (!frame) frame = window.setTimeout(check, 60); };
     onMove();
     window.addEventListener('scroll', onMove, { passive: true });
     // a new viewport: measure the round button again
     const onResize = () => { if (lift.mode !== 'button') setLift({ y: 0, mode: 'button' }); else onMove(); };
     window.addEventListener('resize', onResize);
     const t = window.setInterval(onMove, 1500); // content that loads in under a still button
-    return () => { window.removeEventListener('scroll', onMove); window.removeEventListener('resize', onResize); window.clearInterval(t); if (frame) cancelAnimationFrame(frame); };
+    return () => { window.removeEventListener('scroll', onMove); window.removeEventListener('resize', onResize); window.clearInterval(t); if (frame) window.clearTimeout(frame); };
   }, [open, lift, pathname]);
 
   // the owner's confirmed services / hours: read once, when the panel is first opened
@@ -185,36 +202,42 @@ const ShopAssistant: React.FC = () => {
       )}
 
       {open && (
-        <div className="fixed z-[105] inset-x-0 bottom-0 sm:inset-x-auto sm:end-6 sm:bottom-6 sm:w-[410px]" role="dialog" aria-label={isAr ? 'مساعد المكتبة' : 'Library assistant'} data-testid="assistant-panel" dir="rtl">
+        <div className="fixed z-[105] inset-x-0 bottom-0 sm:inset-x-auto sm:end-6 sm:bottom-6 sm:w-[410px]" role="dialog" aria-label={L('مساعد المكتبة', 'Library assistant')} data-testid="assistant-panel" dir={isAr ? 'rtl' : 'ltr'} lang={isAr ? 'ar' : 'en'}>
           <div className="flex flex-col h-[82dvh] sm:h-[640px] max-h-[calc(100dvh-1rem)] bg-paper rounded-t-[1.75rem] sm:rounded-[1.75rem] shadow-lift ring-1 ring-ink-900/10 overflow-hidden">
             <div className="flex items-center gap-3 bg-ink-900 text-white px-4 py-3.5">
               <span className="w-9 h-9 rounded-2xl bg-gold-400 text-ink-900 flex items-center justify-center shrink-0"><Sparkles size={18} /></span>
               <div className="flex-1 min-w-0">
-                <div className="font-heading font-bold text-[15.5px] truncate">مساعد المكتبة</div>
-                <div className="text-[11.5px] text-ink-100/80 truncate" data-testid="assistant-engine">{provider ? 'بمساعدة الذكاء الاصطناعي — من بيانات المكتبة فقط' : 'مكتبة دير شرف العلمية — معلومات مؤكدة فقط'}</div>
+                <div className="font-heading font-bold text-[15.5px] truncate">{L('مساعد المكتبة', 'Library assistant')}</div>
+                <div className="text-[11.5px] text-ink-100/80 truncate" data-testid="assistant-engine">{provider ? L('بمساعدة الذكاء الاصطناعي — من بيانات المكتبة فقط', 'AI-assisted — store data only') : L('مكتبة دير شرف العلمية — معلومات مؤكدة فقط', 'Dair Sharaf Library — confirmed information only')}</div>
               </div>
               {turns.length > 0 && (
-                <button type="button" onClick={restart} className="h-9 rounded-full hover:bg-white/10 flex items-center gap-1.5 px-2.5 text-[12px] font-semibold" data-testid="assistant-restart" aria-label="محادثة جديدة">
-                  <RotateCcw size={15} /> <span className="hidden min-[400px]:inline">محادثة جديدة</span>
+                <button type="button" onClick={restart} className="h-9 rounded-full hover:bg-white/10 flex items-center gap-1.5 px-2.5 text-[12px] font-semibold" data-testid="assistant-restart" aria-label={L('محادثة جديدة', 'New chat')}>
+                  <RotateCcw size={15} /> <span className="hidden min-[400px]:inline">{L('محادثة جديدة', 'New chat')}</span>
                 </button>
               )}
-              <button type="button" onClick={close} className="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center" aria-label={isAr ? 'إغلاق' : 'Close'}><X size={19} /></button>
+              <button type="button" onClick={close} className="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center" aria-label={L('إغلاق', 'Close')}><X size={19} /></button>
             </div>
 
             <div className="flex-1 overflow-y-auto px-3.5 py-4 space-y-3" aria-live="polite">
-              <div className="rounded-2xl bg-white ring-1 ring-ink-900/[0.06] px-4 py-3 text-[14.5px] leading-7 text-ink-800">
-                أهلا وسهلا! أنا مساعد المكتبة. بساعدك تلاقي منتج أو هدية، وبجهزلك طلب طباعة أو تصوير أو استفسار عن دوسية على واتساب، وبجاوبك عن التوصيل والدفع.
+              {!isAr && (
+                // English site: the assistant's answers are in Arabic (said plainly, not hidden); products show their English names
+                <div className="rounded-2xl bg-gold-50 ring-1 ring-gold-200 px-4 py-3 text-[13.5px] leading-6 text-ink-800" data-testid="assistant-english-note">
+                  The assistant currently replies in <b>Arabic</b>. You can type in English (for example “notebooks”, “print a PDF”, “delivery fees”); product names, prices and links are shown as on the site. For help in English, message us on WhatsApp.
+                </div>
+              )}
+              <div className="rounded-2xl bg-white ring-1 ring-ink-900/[0.06] px-4 py-3 text-[14.5px] leading-7 text-ink-800" dir="rtl" lang="ar">
+                أهلا وسهلا! أنا مساعد المكتبة. بساعدك تلاقي منتج أو هدية من الموقع، وبجهزلك رسالة واتساب للاستفسار عن الطباعة والتصوير والدوسيات، وبجاوبك عن التوصيل والدفع.
                 <div className="flex flex-wrap gap-1.5 mt-3">
                   {START_OPTIONS.map((s) => (
-                    <button key={s} type="button" onClick={() => ask(s)} disabled={busy} className="rounded-full bg-paper-100 ring-1 ring-ink-900/[0.08] px-3 py-1.5 text-[13px] font-semibold text-ink-800 hover:bg-gold-50 disabled:opacity-50" data-testid="assistant-start">{s}</button>
+                    <button key={s} type="button" onClick={() => ask(s)} disabled={busy} className="rounded-full bg-paper-100 ring-1 ring-ink-900/[0.08] px-3 py-1.5 text-[13px] font-semibold text-ink-800 hover:bg-gold-50 disabled:opacity-50" data-testid="assistant-start">{isAr ? s : `${START_EN[s] ?? s}`}</button>
                   ))}
                 </div>
               </div>
 
               {turns.map((t) => t.role === 'user' ? (
-                <div key={t.id} className="flex justify-start"><div className="max-w-[85%] rounded-2xl rounded-ss-md bg-ink-900 text-white px-3.5 py-2.5 text-[14.5px] whitespace-pre-line">{t.text}</div></div>
+                <div key={t.id} className="flex justify-start"><div className="max-w-[85%] rounded-2xl rounded-ss-md bg-ink-900 text-white px-3.5 py-2.5 text-[14.5px] whitespace-pre-line" dir="auto">{t.text}</div></div>
               ) : (
-                <div key={t.id} className="space-y-2" data-testid="assistant-answer" data-topic={t.reply?.topic}>
+                <div key={t.id} className="space-y-2" data-testid="assistant-answer" data-topic={t.reply?.topic} dir="rtl" lang="ar">
                   <div className="rounded-2xl bg-white ring-1 ring-ink-900/[0.06] px-3.5 py-2.5 text-[14.5px] leading-7 text-ink-800 whitespace-pre-line">{t.text}</div>
                   {t.reply?.products.length ? (
                     <div className="grid gap-2">
@@ -224,10 +247,10 @@ const ShopAssistant: React.FC = () => {
                           <span className="flex-1 min-w-0">
                             <span className="block text-[13.5px] font-semibold text-ink-900 line-clamp-2 leading-snug">{isAr ? r.name : r.nameEn || r.name}</span>
                             {r.ageLabel && <span className="block text-[11.5px] text-gold-700 font-semibold mt-0.5" data-testid="assistant-result-age">العمر: {r.ageLabel}</span>}
-                            <span className="block text-[11.5px] text-ink-400 mt-0.5">عرض المنتج</span>
+                            <span className="block text-[11.5px] text-ink-400 mt-0.5">{L('عرض المنتج', 'View product')}</span>
                           </span>
                           <span className="text-end shrink-0">
-                            <span className="block font-heading font-bold text-ink-900 text-[15px] tabular-nums" data-testid="assistant-result-price">{r.price} <span className="text-[10.5px] text-gold-600">د.أ</span></span>
+                            <span className="block font-heading font-bold text-ink-900 text-[15px] tabular-nums" data-testid="assistant-result-price">{r.price} <span className="text-[10.5px] text-gold-600">{L('د.أ', 'JOD')}</span></span>
                             <ArrowUpLeft size={15} className="text-ink-300 ms-auto mt-1" />
                           </span>
                         </Link>
@@ -256,7 +279,7 @@ const ShopAssistant: React.FC = () => {
                   ) : null}
                 </div>
               ))}
-              {busy && <div className="flex items-center gap-2 text-[13px] text-ink-500 px-1"><Loader2 size={15} className="animate-spin" /> لحظة…</div>}
+              {busy && <div className="flex items-center gap-2 text-[13px] text-ink-500 px-1"><Loader2 size={15} className="animate-spin" /> {L('لحظة…', 'One moment…')}</div>}
               <div ref={endRef} />
             </div>
 
@@ -266,16 +289,18 @@ const ShopAssistant: React.FC = () => {
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 maxLength={300}
-                placeholder="اكتب سؤالك… مثلًا: بدي أطبع PDF ملون"
+                placeholder={L('اكتب سؤالك… مثلًا: بدي أطبع PDF ملون', 'Type your question… e.g. notebooks, print a PDF')}
+                dir="auto"
+                enterKeyHint="send"
                 className="flex-1 min-w-0 rounded-full bg-paper-100 px-4 py-3 text-[16px] sm:text-[14px] text-ink-900 placeholder:text-ink-300 !border-0"
-                aria-label="اكتب سؤالك"
+                aria-label={L('اكتب سؤالك', 'Your question')}
                 data-testid="assistant-input"
               />
-              <button type="submit" disabled={busy || !input.trim()} className="w-11 h-11 rounded-full bg-gold-500 text-white flex items-center justify-center disabled:opacity-40 hover:bg-gold-600" aria-label="إرسال">
-                <Send size={17} className="rotate-180" />
+              <button type="submit" disabled={busy || !input.trim()} className="w-11 h-11 rounded-full bg-gold-500 text-white flex items-center justify-center disabled:opacity-40 hover:bg-gold-600" aria-label={L('إرسال', 'Send')}>
+                <Send size={17} className={isAr ? 'rotate-180' : ''} />
               </button>
             </form>
-            <div className="bg-white text-[10.5px] text-ink-400 text-center pb-2 -mt-1 px-3">المساعد ما بينشئ طلبات وما بيستلم ملفات، والمحادثة ما بتنحفظ. أزرار واتساب بتفتح رسالة جاهزة وإنت اللي بتبعتها.</div>
+            <div className="bg-white text-[10.5px] text-ink-400 text-center pb-2 -mt-1 px-3">{L('المساعد ما بينشئ طلبات وما بيستلم ملفات، والمحادثة ما بتنحفظ. أزرار واتساب بتفتح رسالة جاهزة وإنت اللي بتبعتها.', 'The assistant never places orders or receives files, and the chat is not saved. WhatsApp buttons open a prepared message that you send yourself.')}</div>
           </div>
         </div>
       )}

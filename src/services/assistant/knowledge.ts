@@ -119,12 +119,23 @@ export interface KnowledgeOverride {
 }
 
 const AV: readonly Availability[] = ['yes', 'no', 'unknown'];
-/** plain short text: no control chars, no links / markup (the owner writes facts, not HTML), trimmed, capped */
+/**
+ * The document is PUBLIC (every visitor's browser reads it): no links, e-mail addresses or phone numbers in the owner's
+ * text — the store's own phone / WhatsApp come from src/config/contact.ts only. Such text is refused (null), and the
+ * admin tab tells the owner instead of saving it.
+ */
+export function rejectedReason(s: string): string | null {
+  if (/https?:\/\/|www\.|[a-z0-9-]+\.(?:com|net|org|jo|me|io|ly)\b/i.test(s)) return 'رابط';
+  if (/[^\s@]+@[^\s@]+\.[a-z]{2,}/i.test(s)) return 'بريد إلكتروني';
+  if (/(?:\+|00)?(?:\d[\s\-.]?){7,}/.test(s.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)))) return 'رقم هاتف أو رقم طويل';
+  return null;
+}
+/** plain short text: no control chars, no markup, no links / e-mails / phone numbers, trimmed, capped */
 function cleanText(v: unknown, max = MAX_TEXT): string | null {
   if (typeof v !== 'string') return null;
   const s = v.replace(/[\u0000-\u001F\u007F<>]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!s) return null;
-  if (/https?:\/\/|www\./i.test(s)) return null;
+  if (rejectedReason(s)) return null;
   return s.slice(0, max);
 }
 const av = (v: unknown): Availability | undefined => (AV.includes(v as Availability) ? (v as Availability) : undefined);

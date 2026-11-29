@@ -401,12 +401,13 @@ function serviceReply(s: ServiceCtx, k: StoreKnowledge, opts: { deliveryAsked: b
     const next = SERVICE_PLAN[s.kind].find((slot) => s[slot as keyof ServiceCtx] == null && !s.asked.includes(slot));
     if (next) question = next === 'pages' && s.kind === 'photoPrint' ? PHOTO_COUNT_Q : SERVICE_Q[next];
   }
-  const fileKinds = s.kind === 'print' || s.kind === 'photoPrint';
+  // a service the owner marked unavailable: no "send your file" invitation, only a plain question
+  const fileKinds = (s.kind === 'print' || s.kind === 'photoPrint') && info.available !== 'no';
   if (fileKinds && first) notes.push('الموقع ما بيستلم ولا بيحفظ ملفك: لما تفتح واتساب بترفق الملف (PDF أو Word أو صورة) إنت بنفسك وبتبعته.');
   if (s.kind === 'idCopy' && first) notes.push('ما في داعي ترفع هويتك أو وثائقك عالموقع. الأفضل تجيب الأصل عالمكتبة، أو تبعتها على واتساب إذا إنت مرتاح.');
   if (s.kind === 'copy' && first) notes.push('تصوير الأوراق بيكون من الأصل بالمكتبة؛ وإذا عندك نسخة إلكترونية بتقدر تبعتها على واتساب كطباعة.');
   if (first) notes.push('ما في إشي بيتأكد (التنفيذ أو الموعد أو التوصيل) إلا لما ترد عليك المكتبة.');
-  const label = fileKinds ? 'إرسال الملف على واتساب' : s.kind === 'copy' || s.kind === 'idCopy' ? 'استفسار عن التصوير على واتساب' : 'استفسار على واتساب';
+  const label = fileKinds ? 'إرسال الملف على واتساب' : info.available !== 'no' && (s.kind === 'copy' || s.kind === 'idCopy') ? 'استفسار عن التصوير على واتساب' : 'استفسار على واتساب';
   const subject = fileKinds ? `بدي ${name}، ورح أرفق الملف هون.` : `بدي أستفسر عن ${name}.`;
   const actions = [wa(k, label, subject, summary.filter((x) => !x.startsWith('الخدمة')), info.available === 'yes' && info.priceNote ? null : 'بدي أعرف السعر قبل التنفيذ لو سمحت.')];
   return reply({ topic: 'service', text: lines.join('\n') || 'تمام 👍', notes, question, actions });
