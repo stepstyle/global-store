@@ -69,7 +69,7 @@ export interface StoreKnowledge {
 const SERVICE_NAMES: Record<ServiceId, string> = {
   print: 'طباعة المستندات (PDF / Word)',
   copy: 'تصوير الأوراق',
-  idCopy: 'تصوير الهويات والوثائق',
+  idCopy: 'تصوير الهويات',
   photoPrint: 'طباعة الصور',
   lamination: 'التغليف (تلبيس حراري)',
   binding: 'التجليد / السبايرل',
@@ -77,6 +77,22 @@ const SERVICE_NAMES: Record<ServiceId, string> = {
 };
 
 const areaPrices = Object.values(AMMAN_AREA_PRICES as Record<string, number>).filter((n) => typeof n === 'number');
+
+/**
+ * Services CONFIRMED BY THE STORE OWNER on 2026-12-01 (owner's written list — not inferred from the site):
+ *   1 طباعة ملفات PDF وWord -> print          2 تصوير الأوراق والهويات -> copy + idCopy   3 طباعة الصور -> photoPrint
+ *   4 التجليد -> binding                      5 التغليف الحراري -> lamination            6 السكانر -> scan
+ *   7 تجهيز الدوسيات والملازم -> dossiers (the PREPARATION service only: no specific dossier / edition / teacher)
+ *   8 توصيل المطبوعات -> printDelivery (no special fee, time or area beyond the approved delivery policy)
+ * No prices (owner decision). The owner's later settings from the admin tab (publicConfig/assistant) take priority:
+ * a service set there to «غير متوفرة» / «غير محدد» is shown that way.
+ */
+export const OWNER_CONFIRMED = Object.freeze({
+  confirmedAt: '2026-12-01',
+  services: Object.freeze(['print', 'copy', 'idCopy', 'photoPrint', 'binding', 'lamination', 'scan'] as ServiceId[]),
+  dossierPreparation: true,
+  printDelivery: true,
+});
 
 export const DEFAULT_KNOWLEDGE: StoreKnowledge = Object.freeze({
   store: {
@@ -100,9 +116,9 @@ export const DEFAULT_KNOWLEDGE: StoreKnowledge = Object.freeze({
   payment: { cashOnDelivery: true, cliq: true },
   returns: { hours: 24, manufacturingDefectsOnly: true },
   volumeDiscount: { minItemsExclusive: VOLUME_DISCOUNT_MIN_ITEMS_EXCLUSIVE, rate: VOLUME_DISCOUNT_RATE },
-  services: Object.fromEntries(SERVICE_IDS.map((id) => [id, { id, nameAr: SERVICE_NAMES[id], available: 'unknown', note: null }])) as Record<ServiceId, ServiceInfo>,
-  printDelivery: 'unknown',
-  dossiers: { available: 'unknown', note: null },
+  services: Object.fromEntries(SERVICE_IDS.map((id) => [id, { id, nameAr: SERVICE_NAMES[id], available: OWNER_CONFIRMED.services.includes(id) ? 'yes' : 'unknown', note: null }])) as Record<ServiceId, ServiceInfo>,
+  printDelivery: OWNER_CONFIRMED.printDelivery ? 'yes' : 'unknown',
+  dossiers: { available: OWNER_CONFIRMED.dossierPreparation ? 'yes' : 'unknown', note: null },
   faq: [],
   updatedAt: null,
 }) as StoreKnowledge;

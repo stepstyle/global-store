@@ -92,13 +92,21 @@ test('3. four messages about the same gift = ONE request (recipient, age, budget
 });
 
 // ---------------------------------------------------------------- 4–7, 10, 11 printing services
-test('4. «عندكم تصوير أوراق؟» -> copying service, not products; unconfirmed until the owner says so', async () => {
+// the owner set every service back to «غير محدد» in the admin tab (what the assistant does when nothing is confirmed)
+const UNCONFIRMED = mergeKnowledge({ services: Object.fromEntries(SERVICE_IDS.map((id) => [id, { available: 'unknown' }])), printDelivery: 'unknown', dossiers: { available: 'unknown' } });
+
+test('4. «عندكم تصوير أوراق؟» -> copying service, not products; confirmed by the owner (default)', async () => {
   const { last } = await chat(['عندكم تصوير أوراق؟']);
   assert.equal(last.topic, 'service');
   assert.equal(last.products.length, 0);
-  assert.match(last.text, /تصوير الأوراق/);
-  assert.match(last.text, /مش مسجّلة عندي كخدمة مؤكدة/);
+  assert.match(last.text, /أكيد، عنا تصوير الأوراق/);
   assert.match(waOf(last).label, /التصوير/);
+});
+
+test('4b. if the owner sets it back to «غير محدد», the same question is answered as unconfirmed', async () => {
+  const { last } = await chat(['عندكم تصوير أوراق؟'], { knowledge: UNCONFIRMED });
+  assert.match(last.text, /مش مسجّلة عندي كخدمة مؤكدة/);
+  assert.doesNotMatch(last.text, /أكيد، عنا/);
 });
 
 test('5. «بدي أطبع PDF ملون 20 ورقة»: details understood, asks only what is missing, WhatsApp file button', async () => {
@@ -116,7 +124,9 @@ test('5b. the printing details accumulate over follow-ups (sides, delivery)', as
   assert.equal(session.service.sides, 2);
   assert.equal(session.service.fulfilment, 'delivery');
   assert.match(waTextOf(last), /وجهين[\s\S]*بدي توصيل/);
-  assert.match(last.text, /توصيل الأوراق المطبوعة مش مؤكد/);
+  assert.match(last.text, /منوصّل المطبوعات/, 'print delivery confirmed by the owner');
+  const u = await chat(['بدي أطبع PDF ملون 20 ورقة', 'وجهين', 'توصيل'], { knowledge: UNCONFIRMED });
+  assert.match(u.last.text, /توصيل الأوراق المطبوعة مش مؤكد/);
 });
 
 test('6. «عندي صورة بدي أطبعها» -> photo printing (count of photos asked, not pages)', async () => {
@@ -132,11 +142,15 @@ test('7. «بدي أرسل ملف Word على واتساب» -> print with a Wor
   assert.match(waTextOf(last), /نوع الملف: Word/);
 });
 
-test('10. «بتوصلوا الأوراق المطبوعة للبيت؟» -> printed-paper delivery is not confirmed (product delivery fees are not reused)', async () => {
+test('10. «بتوصلوا الأوراق المطبوعة للبيت؟» -> yes (owner), but no fee / time / area invented; product fees not reused', async () => {
   const { last } = await chat(['بتوصلوا الأوراق المطبوعة للبيت؟']);
   assert.equal(last.topic, 'service');
-  assert.match(last.text.split('\n')[0], /توصيل الأوراق المطبوعة مش مؤكد/, 'answers the delivery question first');
+  assert.match(last.text.split('\n')[0], /أكيد، منوصّل المطبوعات/, 'answers the delivery question first');
+  assert.match(last.text, /رسوم التوصيل والموعد والمنطقة بتأكدهم المكتبة/);
+  assert.doesNotMatch(last.text, /\d+(?:\.\d+)?\s*(?:دينار|دنانير)|خلال \d+ ساع|نفس اليوم|بكرة/, 'no fee or time stated');
   assert.match(waTextOf(last), /بدي توصيل/);
+  const u = await chat(['بتوصلوا الأوراق المطبوعة للبيت؟'], { knowledge: UNCONFIRMED });
+  assert.match(u.last.text.split('\n')[0], /توصيل الأوراق المطبوعة مش مؤكد/);
 });
 
 const MONEY = /\d+(?:\.\d+)?\s*(?:قرش|قروش|فلس|دينار|دنانير|د\.أ|jd|jod)|مجان|ببلاش/i;
@@ -187,7 +201,10 @@ test('product and delivery prices are NOT affected by the service-price rule', a
 test('dossier not on the site: availability and price via WhatsApp only; a listed dossier keeps its real price', async () => {
   const { last } = await chat(['قديش سعر دوسية الرياضيات للتوجيهي؟']);
   assert.equal(last.topic, 'dossier');
-  assert.match(last.text, /ولا كم سعرها — المكتبة بتأكدلك التوفر والسعر على واتساب/);
+  assert.match(last.text, /عنا خدمة تجهيز الدوسيات والملازم/);
+  assert.match(last.text, /بالذات مش مسجّلة على الموقع، فتوفرها وسعرها بتأكدهم المكتبة معك على واتساب/);
+  const u = await chat(['قديش سعر دوسية الرياضيات للتوجيهي؟'], { knowledge: UNCONFIRMED });
+  assert.match(u.last.text, /ولا كم سعرها — المكتبة بتأكدلك التوفر والسعر على واتساب/);
   assert.match(waTextOf(last), /بدي أستفسر عن توفر وسعر:/);
   assert.doesNotMatch(`${last.text}\n${waTextOf(last)}`, MONEY);
   const listed = { id: 'test-dossier-2', name: 'دوسية رياضيات توجيهي', nameEn: 'Math', price: 4.25, stock: 3, category: 'Stationery', image: '/x.webp' };
@@ -196,7 +213,7 @@ test('dossier not on the site: availability and price via WhatsApp only; a liste
 });
 
 test('availability: only what the owner set; nothing promises a time or delivery', async () => {
-  const k = mergeKnowledge({ services: { binding: { available: 'yes' }, scan: { available: 'no' } } });
+  const k = mergeKnowledge({ services: { binding: { available: 'yes' }, scan: { available: 'no' }, lamination: { available: 'unknown' } } });
   assert.match((await chat(['عندكم تجليد؟'], { knowledge: k })).last.text, /أكيد، عنا التجليد/);
   assert.match((await chat(['عندكم سكانر؟'], { knowledge: k })).last.text, /مش متوفرة عنا حاليًا/);
   assert.match((await chat(['عندكم تغليف؟'], { knowledge: k })).last.text, /مش مسجّلة عندي كخدمة مؤكدة/);
@@ -208,7 +225,7 @@ test('availability: only what the owner set; nothing promises a time or delivery
 
 test('ID copy: never asks to upload the ID to the site', async () => {
   const { last } = await chat(['بدي أصور هوية']);
-  assert.match(last.text, /تصوير الهويات والوثائق/);
+  assert.match(last.text, /أكيد، عنا تصوير الهويات/);
   assert.ok(last.notes.some((n) => /ما في داعي ترفع هويتك/.test(n)));
   assert.equal(last.question.text, 'كم نسخة بدك؟');
 });
@@ -225,7 +242,8 @@ test('8. «عندكم دوسية توجيهي رياضيات؟» -> not listed o
   const { last } = await chat(['عندكم دوسية توجيهي رياضيات؟']);
   assert.equal(last.topic, 'dossier');
   assert.equal(last.products.length, 0);
-  assert.match(last.text, /ما عندي «دوسية – رياضيات – توجيهي» مسجّلة على الموقع/);
+  assert.match(last.text, /«دوسية – رياضيات – توجيهي» بالذات مش مسجّلة على الموقع/, 'the preparation service does not confirm this dossier');
+  assert.doesNotMatch(last.text, /(?:الدوسية|«دوسية[^»]*») (?:متوفرة|موجودة)/);
   assert.equal(last.question.text, 'لأي فصل؟');
   assert.ok(last.notes.some((n) => /حقوق نشر/.test(n)), 'no promise of copies of protected material');
   const t = waTextOf(last);
@@ -375,11 +393,77 @@ test('knowledge: a note only counts for a service marked available; no money in 
   assert.equal(k.store.phoneLocal, DEFAULT_KNOWLEDGE.store.phoneLocal);
 });
 
-test('defaults: every service is UNKNOWN and the owner question list says so', () => {
-  for (const id of SERVICE_IDS) assert.equal(DEFAULT_KNOWLEDGE.services[id].available, 'unknown');
-  const m = missingOwnerInfo(DEFAULT_KNOWLEDGE);
-  assert.ok(m.includes('ساعات الدوام'));
+test('defaults = the owner\'s confirmed list (2026-12-01): 8 services available, mapped to the existing ids, no duplicates, no prices', () => {
+  assert.deepEqual(SERVICE_IDS.map((id) => [id, DEFAULT_KNOWLEDGE.services[id].available]),
+    [['print', 'yes'], ['copy', 'yes'], ['idCopy', 'yes'], ['photoPrint', 'yes'], ['lamination', 'yes'], ['binding', 'yes'], ['scan', 'yes']]);
+  assert.equal(DEFAULT_KNOWLEDGE.dossiers.available, 'yes', 'dossier PREPARATION service');
+  assert.equal(DEFAULT_KNOWLEDGE.printDelivery, 'yes');
+  assert.equal(new Set(SERVICE_IDS).size, SERVICE_IDS.length);
+  assert.ok(!JSON.stringify(DEFAULT_KNOWLEDGE.services).includes('price'));
+  assert.deepEqual(missingOwnerInfo(DEFAULT_KNOWLEDGE), ['ساعات الدوام'], 'only the hours are still missing');
+  const m = missingOwnerInfo(UNCONFIRMED);
   assert.equal(m.length, SERVICE_IDS.length + 3);
+});
+
+test('each of the 8 confirmed services, asked alone, is answered as available', async () => {
+  const cases = [['بدي أطبع ملف PDF', 'طباعة المستندات'], ['عندكم طباعة Word؟', 'طباعة المستندات'], ['عندكم تصوير أوراق؟', 'تصوير الأوراق'], ['بدي أصور هويتي', 'تصوير الهويات'],
+    ['بدي أطبع صور من الجوال', 'طباعة الصور'], ['عندكم تجليد؟', 'التجليد'], ['عندكم تغليف حراري؟', 'التغليف'], ['عندكم سكانر؟', 'المسح الضوئي']];
+  for (const [q, name] of cases) {
+    const { last } = await chat([q]);
+    assert.equal(last.topic, 'service', q);
+    assert.match(last.text, new RegExp(`أكيد، عنا ${name}`), `${q} -> ${last.text}`);
+    assert.ok(waOf(last).href.startsWith(WA_PREFIX), q);
+  }
+  assert.match((await chat(['عندكم تجهيز دوسيات وملازم؟'])).last.text, /أكيد، عنا خدمة تجهيز الدوسيات والملازم/);
+  assert.match((await chat(['بتوصلوا الأوراق المطبوعة؟'])).last.text, /أكيد، منوصّل المطبوعات/);
+});
+
+test('«شو الخدمات اللي عندكم؟» lists exactly the available services; a change in the admin tab changes the list', async () => {
+  const { last } = await chat(['شو الخدمات اللي عندكم؟']);
+  assert.equal(last.topic, 'info');
+  for (const n of ['طباعة المستندات', 'تصوير الأوراق', 'تصوير الهويات', 'طباعة الصور', 'التغليف', 'التجليد', 'المسح الضوئي', 'تجهيز الدوسيات والملازم', 'توصيل المطبوعات']) assert.ok(last.text.includes(n), n);
+  assert.ok(last.text.includes(SERVICE_PRICE_ANSWER));
+  assert.doesNotMatch(last.text, MONEY);
+  const k = mergeKnowledge({ services: { scan: { available: 'no' }, binding: { available: 'unknown' } }, printDelivery: 'no' });
+  const r = await chat(['شو خدماتكم؟'], { knowledge: k });
+  assert.ok(!r.last.text.includes('المسح الضوئي') && !r.last.text.includes('التجليد') && !r.last.text.includes('توصيل المطبوعات'), r.last.text);
+  assert.ok(r.last.text.includes('طباعة المستندات'));
+});
+
+test('owner changes from the admin tab win over the confirmed defaults (no / unknown are respected for every service)', async () => {
+  const asks = { print: 'عندكم طباعة؟', copy: 'عندكم تصوير أوراق؟', idCopy: 'بدي أصور هوية', photoPrint: 'بدي أطبع صور', lamination: 'عندكم تغليف؟', binding: 'عندكم تجليد؟', scan: 'عندكم سكانر؟' };
+  for (const [id, q] of Object.entries(asks)) {
+    for (const [state, re] of [['no', /مش متوفرة عنا حاليًا/], ['unknown', /مش مسجّلة عندي كخدمة مؤكدة/]]) {
+      const knowledge = mergeKnowledge({ services: { [id]: { available: state } } });
+      const { last } = await chat([q], { knowledge });
+      assert.match(last.text, re, `${id}=${state}: ${last.text}`);
+      assert.doesNotMatch(last.text, /أكيد، عنا/, `${id}=${state}`);
+      if (state === 'no') assert.notEqual(waOf(last).label, 'إرسال الملف على واتساب', `${id}=no: no file invitation`);
+    }
+  }
+  const dNo = await chat(['عندكم دوسية رياضيات؟'], { knowledge: mergeKnowledge({ dossiers: { available: 'no' } }) });
+  assert.match(dNo.last.text, /تجهيز الدوسيات والملازم مش متوفر عنا حاليًا/);
+  const pNo = await chat(['بتوصلوا المطبوعات؟'], { knowledge: mergeKnowledge({ printDelivery: 'no' }) });
+  assert.match(pNo.last.text, /توصيل الأوراق المطبوعة مش متاح حاليًا/);
+});
+
+test('printing / copying requests: only the needed details, WhatsApp 962796047637 with them, nothing sent, no price', async () => {
+  const flows = [
+    [['بدي أطبع ملف Word', '10 ورقات', 'أبيض وأسود', 'وجه واحد', 'استلام من المكتبة'], ['نوع الملف: Word', 'عدد الأوراق: 10', 'أبيض وأسود', 'وجه واحد', 'استلام من المكتبة'], 'إرسال الملف على واتساب'],
+    [['بدي أطبع صور', '5 صور', 'توصيل'], ['عدد الصور: 5', 'بدي توصيل'], 'إرسال الملف على واتساب'],
+    [['بدي أصور هوية', '2 نسخ', 'ملون'], ['عدد النسخ: 2', 'ملون'], 'استفسار عن التصوير على واتساب'],
+    [['عندكم تجليد؟', '50 ورقة'], ['عدد الأوراق: 50'], 'استفسار على واتساب'],
+  ];
+  for (const [msgs, expect, label] of flows) {
+    const { last } = await chat(msgs);
+    const a = waOf(last);
+    assert.equal(a.label, label, msgs[0]);
+    assert.ok(a.href.startsWith(WA_PREFIX), 'the library number 962796047637');
+    const t = waTextOf(last);
+    for (const e of expect) assert.ok(t.includes(e), `${msgs[0]}: ${e} in «${t}»`);
+    assert.doesNotMatch(t, MONEY);
+    assert.ok(!/@|\b07\d{8}\b/.test(t.replace('962796047637', '')), 'no customer data added by the site');
+  }
 });
 
 // ---------------------------------------------------------------- AI optional + safe
@@ -447,7 +531,7 @@ test('a service marked unavailable never invites to send a file', async () => {
 test('no reply ever says a service is available while it is unconfirmed (every service, several phrasings)', async () => {
   const asks = ['عندكم طباعة؟', 'عندكم تصوير؟', 'بدي أصور هوية', 'بدي أطبع صور', 'عندكم تغليف؟', 'عندكم تجليد؟', 'عندكم سكانر؟', 'بتوصلوا المطبوعات؟', 'قديش سعر الطباعة؟'];
   for (const q of asks) {
-    const { last } = await chat([q]);
+    const { last } = await chat([q], { knowledge: UNCONFIRMED });
     assert.equal(last.topic, 'service', q);
     assert.doesNotMatch(last.text, /أكيد، عنا|متاح،|متوفرة عنا\b(?! حاليًا)/, q);
     assert.match(last.text, /مش مسجّلة عندي كخدمة مؤكدة|مش مؤكد عندي/, q);
