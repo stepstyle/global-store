@@ -16,12 +16,13 @@ import { createRemoteUnderstandingProvider } from '../../src/services/assistant/
 import { CASES as BASE, NEEDS as N1, NEVER as V1 } from './cases.mjs';
 import { EXTRA_CASES, EXTRA_NEEDS, EXTRA_NEVER } from './cases-extra.mjs';
 import { HOLDOUT_CASES } from './cases-holdout.mjs';
+import { ROUND2_CASES } from './cases-round2.mjs';
 
 const args = process.argv.slice(2);
 const arg = (k, d) => (args.includes(k) ? args[args.indexOf(k) + 1] : d);
 const NEEDS = { ...N1, ...EXTRA_NEEDS };
 const NEVER = { ...V1, ...EXTRA_NEVER };
-const SETS = { known84: [...BASE, ...EXTRA_CASES], holdout30: HOLDOUT_CASES };
+const SETS = { known84: [...BASE, ...EXTRA_CASES], holdout30: HOLDOUT_CASES, new20: ROUND2_CASES };
 const PRODUCTS = JSON.parse(readFileSync(new URL('../../public/catalog-snapshot.json', import.meta.url), 'utf8')).products;
 const AGES = validateAgeRegistry(JSON.parse(readFileSync(new URL('../../src/data/productAges.json', import.meta.url), 'utf8')));
 const REAL = new Set(PRODUCTS.map((p) => p.id));

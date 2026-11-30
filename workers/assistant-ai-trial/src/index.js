@@ -14,8 +14,8 @@
 // messages, 2 KB bodies.
 // Privacy: the message is redacted again here before the model sees it. Nothing derived from a message is stored
 // (no cache) or logged — logs carry event codes, lengths and token counts only; errors never echo input.
-// Safety does NOT rely on JSON mode: the model's answer goes through validatePlan().
-import { validatePlan, redactForModel, PLAN_JSON_SCHEMA } from '../../../src/services/assistant/understanding.ts';
+// Safety does NOT rely on JSON mode: the model's answer goes through checkPlan() (= validatePlan + a closed reason code).
+import { checkPlan, redactForModel, PLAN_JSON_SCHEMA } from '../../../src/services/assistant/understanding.ts';
 import { SYSTEM_PROMPT } from './prompt.js';
 
 export const HARD_DAILY_MAX = 100;
@@ -196,8 +196,11 @@ async function handle(request, env, now) {
   const ms = Date.now() - t0;
   const usage = out && typeof out === 'object' && out.usage ? { prompt_tokens: Number(out.usage.prompt_tokens) || 0, completion_tokens: Number(out.usage.completion_tokens) || 0 } : null;
   const rawPlan = extractJson(out);
-  const plan = rawPlan ? validatePlan(rawPlan, text) : null;
+  const check = rawPlan ? checkPlan(rawPlan, text) : { plan: null, reason: 'NOT_JSON', droppedNulls: 0 };
+  const plan = check.plan;
+  // reason = closed vocabulary (fixed words + schema key names), never model or message text
+  const reason = plan ? null : check.reason;
   // counts / lengths only — never the message, the model text or the plan
-  console.log(JSON.stringify({ event: plan ? 'plan_ok' : 'plan_refused', model, ms, len: text.length, redactions, usage }));
-  return json({ ok: true, plan, reason: plan ? null : rawPlan ? 'INVALID_PLAN' : 'NOT_JSON', cached: false, usage, ms, redactions, used: q.used, limit: cfg.limit });
+  console.log(JSON.stringify({ event: plan ? 'plan_ok' : 'plan_refused', model, ms, len: text.length, redactions, usage, reason, droppedNulls: check.droppedNulls }));
+  return json({ ok: true, plan, reason: plan ? null : rawPlan ? 'INVALID_PLAN' : 'NOT_JSON', detail: reason, droppedNulls: check.droppedNulls, cached: false, usage, ms, redactions, used: q.used, limit: cfg.limit });
 }

@@ -179,6 +179,22 @@ test('Gemma 4: reasoning switched off (thinking tokens would cost Neurons and ea
   for (const c of calls) { assert.equal(c.input.max_tokens, 400); assert.equal(c.input.response_format.type, 'json_schema'); }
 });
 
+test('a refused plan returns + logs a CLOSED reason code only (no model text); a null-filled answer is accepted', async () => {
+  const logs = []; const orig = console.log; console.log = (...a) => logs.push(a.join(' '));
+  try {
+    const { env: e } = env({ answer: () => ({ response: { intents: [{ type: 'hours', when: 'today', asksPrice: false, 'أحمد 0791234567': 1 }] }, usage: { prompt_tokens: 1, completion_tokens: 1 } }) });
+    const r = await call(e, { message: 'متى بتسكروا اليوم وكم التوصيل', model: M });
+    assert.equal(r.body.plan, null); assert.equal(r.body.reason, 'INVALID_PLAN'); assert.equal(r.body.detail, 'CROSS_TYPE_KEY:hours.asksPrice');
+    const { env: e2 } = env({ answer: () => ({ response: { intents: [{ type: 'info', kind: 'delivery', service: null, query: null }, { type: 'hours', when: 'today', day: null }] }, usage: { prompt_tokens: 1, completion_tokens: 1 } }) });
+    const r2 = await call(e2, { message: 'متى بتسكروا اليوم وكم التوصيل', model: M });
+    assert.deepEqual(r2.body.plan, { intents: [{ type: 'info', kind: 'delivery' }, { type: 'hours', when: 'today' }] });
+    assert.equal(r2.body.droppedNulls, 3);
+    const all = logs.join('\n') + JSON.stringify(r.body) + JSON.stringify(r2.body);
+    assert.doesNotMatch(all, /أحمد|0791234567|بتسكروا/);
+    assert.match(logs.join('\n'), /"reason":"CROSS_TYPE_KEY:hours.asksPrice"/);
+  } finally { console.log = orig; }
+});
+
 test('JSON wrapped in text / <think> blocks / OpenAI-style choices is extracted, then validated', () => {
   assert.deepEqual(extractJson('<think>hmm</think> {"intents":[{"type":"printDelivery"}]}'), { intents: [{ type: 'printDelivery' }] });
   assert.deepEqual(extractJson({ choices: [{ message: { content: '```json\n{"intents":[]}\n```' } }] }), { intents: [] });

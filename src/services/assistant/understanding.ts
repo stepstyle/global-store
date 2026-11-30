@@ -81,58 +81,91 @@ function numberInText(n: number, normalizedDigits: string): boolean {
   return tokenize(normalizedDigits).some((t) => /^\d+$/.test(t) && Number(t) === n);
 }
 
+/** every key the JSON schema knows (anything else is "unknown") */
+const SCHEMA_KEYS: ReadonlySet<string> = new Set(Object.values(ALLOWED_KEYS).flat().concat(['asksDelivery']));
+/** keys that MUST hold a value for the type: null there is refused, never dropped */
+const REQUIRED_KEYS: Record<PlanIntent['type'], readonly string[]> = {
+  service: ['type', 'service'], dossier: ['type'], product: ['type', 'query'], printDelivery: ['type'], hours: ['type', 'when'], info: ['type', 'kind'],
+};
 /**
- * Strict validation. Returns a clean plan, or null when ANYTHING is wrong (the caller then uses the local engine).
- * Accepts the raw provider answer as an object or as a JSON string (a model may wrap JSON in text: refused).
+ * Refusal reason: a CLOSED vocabulary — fixed words + schema key / type names only (checked against SCHEMA_KEYS /
+ * ALLOWED_KEYS), never model text or message text, so it can be logged and returned safely.
  */
-export function validatePlan(raw: unknown, message: string): TurnPlan | null {
+export type PlanCheck = { plan: TurnPlan | null; reason: string | null; droppedNulls: number };
+const safeKey = (k: string) => (SCHEMA_KEYS.has(k) ? k : 'other');
+
+/**
+ * Strict validation with a reason. One invalid field rejects the WHOLE plan.
+ * Only relaxation: a key the SCHEMA knows whose value is exactly null is treated as absent ("not said") — when it is
+ * optional for that intent type, or belongs to another type (a schema-filling model may emit every key as null).
+ * null for a REQUIRED key, null anywhere else (top level, intent itself), unknown keys, and any non-null value of a
+ * key that does not belong to the type are still refused.
+ */
+export function checkPlan(raw: unknown, message: string): PlanCheck {
+  let dropped = 0;
+  const no = (reason: string): PlanCheck => ({ plan: null, reason, droppedNulls: dropped });
   let v: unknown = raw;
   if (typeof v === 'string') {
     const s = v.trim();
-    if (!s.startsWith('{') || !s.endsWith('}') || s.length > MAX_PLAN_CHARS) return null;
-    try { v = JSON.parse(s); } catch { return null; }
+    if (!s.startsWith('{') || !s.endsWith('}')) return no('NOT_JSON_OBJECT');
+    if (s.length > MAX_PLAN_CHARS) return no('TOO_LONG');
+    try { v = JSON.parse(s); } catch { return no('BAD_JSON'); }
   }
-  if (!isObj(v)) return null;
-  try { if (JSON.stringify(v).length > MAX_PLAN_CHARS) return null; } catch { return null; }
-  if (Object.keys(v).some((k) => k !== 'intents')) return null;
+  if (!isObj(v)) return no('NOT_JSON_OBJECT');
+  try { if (JSON.stringify(v).length > MAX_PLAN_CHARS) return no('TOO_LONG'); } catch { return no('BAD_JSON'); }
+  if (Object.keys(v).some((k) => k !== 'intents')) return no('EXTRA_TOP_KEY');
   const list = v.intents;
-  if (!Array.isArray(list) || list.length < 1 || list.length > MAX_INTENTS) return null;
+  if (!Array.isArray(list)) return no('BAD_INTENTS');
+  if (list.length < 1) return no('NO_INTENTS');
+  if (list.length > MAX_INTENTS) return no('TOO_MANY_INTENTS');
   const text = numberWordsToDigits(normalizeArabic(message));
   const words = new Set(tokenize(text));
   const out: PlanIntent[] = [];
-  for (const it of list) {
-    if (!isObj(it) || typeof it.type !== 'string' || !(it.type in ALLOWED_KEYS)) return null;
-    const type = it.type as PlanIntent['type'];
-    if (Object.keys(it).some((k) => !ALLOWED_KEYS[type].includes(k))) return null;
+  for (const raw0 of list) {
+    if (!isObj(raw0)) return no('BAD_INTENT');
+    if (typeof raw0.type !== 'string' || !(raw0.type in ALLOWED_KEYS)) return no('BAD_TYPE');
+    const type = raw0.type as PlanIntent['type'];
+    const it: Record<string, unknown> = {};
+    for (const [k, val] of Object.entries(raw0)) {
+      if (!SCHEMA_KEYS.has(k)) return no(`UNKNOWN_KEY:${safeKey(k)}`);
+      if (val === null) {
+        if (REQUIRED_KEYS[type].includes(k)) return no(`NULL_REQUIRED:${type}.${k}`);
+        dropped++; continue;                                   // known key, "not said" -> absent
+      }
+      if (!ALLOWED_KEYS[type].includes(k)) return no(`CROSS_TYPE_KEY:${type}.${k}`);
+      it[k] = val;
+    }
     switch (type) {
       case 'service': {
-        if (!inList(PLAN_SERVICES, it.service)) return null;
+        if (!inList(PLAN_SERVICES, it.service)) return no('BAD_ENUM:service.service');
         for (const k of ['pages', 'copies'] as const) {
           if (it[k] === undefined) continue;
           const n = it[k];
-          if (!Number.isInteger(n) || (n as number) < 1 || (n as number) > (k === 'pages' ? 5000 : 500) || !numberInText(n as number, text)) return null;
+          if (!Number.isInteger(n) || (n as number) < 1 || (n as number) > (k === 'pages' ? 5000 : 500)) return no(`BAD_NUMBER:${k}`);
+          if (!numberInText(n as number, text)) return no(`NUMBER_NOT_IN_TEXT:${k}`);
         }
-        if (it.color !== undefined && !inList(['color', 'bw'], it.color)) return null;
-        if (it.sides !== undefined && !inList([1, 2], it.sides)) return null;
-        if (it.fileType !== undefined && !inList(['pdf', 'word', 'image'], it.fileType)) return null;
-        if (![it.wantsDelivery, it.asksPrice, it.asksReadyTime, it.asksDiscount].every(isBool)) return null;
-        out.push({ ...(it as object) } as PlanIntent);
+        if (it.color !== undefined && !inList(['color', 'bw'], it.color)) return no('BAD_ENUM:service.color');
+        if (it.sides !== undefined && !inList([1, 2], it.sides)) return no('BAD_ENUM:service.sides');
+        if (it.fileType !== undefined && !inList(['pdf', 'word', 'image'], it.fileType)) return no('BAD_ENUM:service.fileType');
+        for (const k of ['wantsDelivery', 'asksPrice', 'asksReadyTime', 'asksDiscount']) if (!isBool(it[k])) return no(`BAD_BOOL:${k}`);
+        out.push({ ...it } as PlanIntent);
         break;
       }
       case 'dossier': {
-        if (it.subject !== undefined && !inList(PLAN_SUBJECTS, it.subject)) return null;
-        if (it.grade !== undefined && !inList(PLAN_GRADES, it.grade)) return null;
-        if (it.semester !== undefined && !inList(PLAN_SEMESTERS, it.semester)) return null;
-        if (![it.asksPrice, it.asksDelivery].every(isBool)) return null;
-        out.push({ ...(it as object) } as PlanIntent);
+        if (it.subject !== undefined && !inList(PLAN_SUBJECTS, it.subject)) return no('BAD_ENUM:dossier.subject');
+        if (it.grade !== undefined && !inList(PLAN_GRADES, it.grade)) return no('BAD_ENUM:dossier.grade');
+        if (it.semester !== undefined && !inList(PLAN_SEMESTERS, it.semester)) return no('BAD_ENUM:dossier.semester');
+        for (const k of ['asksPrice', 'asksDelivery']) if (!isBool(it[k])) return no(`BAD_BOOL:${k}`);
+        out.push({ ...it } as PlanIntent);
         break;
       }
       case 'product': {
-        if (typeof it.query !== 'string') return null;
+        if (typeof it.query !== 'string') return no('BAD_QUERY');
         const q = numberWordsToDigits(normalizeArabic(it.query));
         const qt = tokenize(q);
+        if (q.length < 2 || it.query.length > 60 || !qt.length) return no('BAD_QUERY');
         // only the customer's own words: a provider cannot add a product name, a brand or a claim
-        if (q.length < 2 || it.query.length > 60 || !qt.length || !qt.every((w) => words.has(w))) return null;
+        if (!qt.every((w) => words.has(w))) return no('QUERY_NOT_IN_MESSAGE');
         out.push({ type: 'product', query: it.query.trim() });
         break;
       }
@@ -140,23 +173,29 @@ export function validatePlan(raw: unknown, message: string): TurnPlan | null {
         out.push({ type: 'printDelivery' });
         break;
       case 'hours': {
-        if (!inList(PLAN_HOURS_WHEN, it.when)) return null;
-        if (it.day !== undefined && (!Number.isInteger(it.day) || (it.day as number) < 0 || (it.day as number) > 6 || !DAY_IN_TEXT.test(text))) return null;
+        if (!inList(PLAN_HOURS_WHEN, it.when)) return no('BAD_ENUM:hours.when');
+        if (it.day !== undefined && (!Number.isInteger(it.day) || (it.day as number) < 0 || (it.day as number) > 6)) return no('BAD_NUMBER:day');
+        if (it.day !== undefined && !DAY_IN_TEXT.test(text)) return no('DAY_NOT_IN_TEXT');
         out.push({ type: 'hours', when: it.when as typeof PLAN_HOURS_WHEN[number], ...(it.day !== undefined ? { day: it.day as number } : {}) });
         break;
       }
       case 'info':
-        if (!inList(PLAN_INFO, it.kind)) return null;
+        if (!inList(PLAN_INFO, it.kind)) return no('BAD_ENUM:info.kind');
         out.push({ type: 'info', kind: it.kind as typeof PLAN_INFO[number] });
         break;
       default:
-        return null;
+        return no('BAD_TYPE');
     }
   }
   // the same intent twice is noise, not two requests
   const seen = new Set<string>();
   const dedup = out.filter((i) => { const key = JSON.stringify([i.type, (i as { service?: string }).service, (i as { kind?: string }).kind]); return seen.has(key) ? false : (seen.add(key), true); });
-  return { intents: dedup };
+  return { plan: { intents: dedup }, reason: null, droppedNulls: dropped };
+}
+
+/** Strict validation. Returns a clean plan, or null when ANYTHING is wrong (the caller then uses the local engine). */
+export function validatePlan(raw: unknown, message: string): TurnPlan | null {
+  return checkPlan(raw, message).plan;
 }
 
 // ------------------------------------------------------------------ privacy before ANY external call

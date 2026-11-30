@@ -11,6 +11,8 @@ export interface RemoteCallRecord {
   code: string | null;        // DAILY_LIMIT / RATE_LIMITED / AI_TIMEOUT / AI_ERROR / HTTP_<n> / NETWORK
   planValid: boolean;
   reason: string | null;      // INVALID_PLAN / NOT_JSON when the model answer was refused
+  detail: string | null;      // closed refusal code from checkPlan (e.g. CROSS_TYPE_KEY:hours.asksPrice) — never text
+  droppedNulls: number;
   cached: boolean;
   usage: { prompt_tokens: number; completion_tokens: number } | null;
   workerMs: number;
@@ -19,6 +21,8 @@ export interface RemoteCallRecord {
   limit: number | null;
   redactions: number;
 }
+
+const DETAIL_RE = /^[A-Z_]{3,30}(?::[A-Za-z]{2,20}(?:\.[A-Za-z]{2,20})?)?$/;
 
 export function createRemoteUnderstandingProvider(opts: {
   endpoint: string; token: string; model: string; fetchImpl?: typeof fetch; onCall?: (r: RemoteCallRecord) => void;
@@ -31,7 +35,7 @@ export function createRemoteUnderstandingProvider(opts: {
     async understand(message, { context, signal }) {
       const { text, redactions } = redactForModel(message);
       const t0 = Date.now();
-      const rec: RemoteCallRecord = { ok: false, code: null, planValid: false, reason: null, cached: false, usage: null, workerMs: 0, clientMs: 0, used: null, limit: null, redactions };
+      const rec: RemoteCallRecord = { ok: false, code: null, planValid: false, reason: null, detail: null, droppedNulls: 0, cached: false, usage: null, workerMs: 0, clientMs: 0, used: null, limit: null, redactions };
       try {
         const r = await doFetch(new URL('/ai/turn', url).toString(), {
           method: 'POST', signal,
@@ -43,7 +47,9 @@ export function createRemoteUnderstandingProvider(opts: {
         rec.used = typeof b.used === 'number' ? b.used : null;
         rec.limit = typeof b.limit === 'number' ? b.limit : null;
         if (!r.ok || !b.ok) { rec.code = b.code ?? `HTTP_${r.status}`; opts.onCall?.(rec); throw new Error(rec.code ?? 'error'); }
-        rec.ok = true; rec.planValid = Boolean(b.plan); rec.reason = b.reason ?? null; rec.cached = Boolean(b.cached);
+        rec.ok = true; rec.planValid = Boolean(b.plan); rec.reason = b.reason ?? null;
+        rec.detail = typeof b.detail === 'string' && DETAIL_RE.test(b.detail) ? b.detail : null;
+        rec.droppedNulls = Number.isInteger(b.droppedNulls) ? b.droppedNulls : 0; rec.cached = Boolean(b.cached);
         rec.usage = b.usage ?? null; rec.workerMs = Number(b.ms) || 0;
         opts.onCall?.(rec);
         // a refused plan -> null -> the assistant's own validatePlan refuses it too -> local engine
