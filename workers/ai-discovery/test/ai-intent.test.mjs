@@ -7,7 +7,7 @@ import worker, { _resetMemory, MAX_BODY_BYTES } from '../src/handler.js';
 import { loadConfig } from '../src/config.js';
 import { redactPersonalData } from '../src/privacy.js';
 import { INTENT_PATCH_FIELDS } from '../../../src/services/discovery/provider.ts';
-import { discoverProducts, discoverProductsLocal, createRemoteIntentProvider } from '../../../src/services/discovery/index.ts';
+import { discoverProducts, discoverProductsLocal, createRemoteIntentProvider, validateAgeRegistry } from '../../../src/services/discovery/index.ts';
 import { MOCK_PRODUCTS } from '../../../tests/fixtures/discoveryCatalog.mjs';
 
 const ORIGIN = 'http://127.0.0.1:3000';
@@ -281,14 +281,23 @@ test('site + Worker: a clear request never reaches the AI Worker (default policy
 
 test('site + Worker failing in every way: search still answers with the LOCAL result (store never blocked)', async () => {
   const q = 'بدي هدية تعليمية لطفل عمره 7 سنوات بحدود 12 دينار';
-  const local = discoverProductsLocal(q, MOCK_PRODUCTS);
+  // Since 4fd32ce an age is recommended only when it is APPROVED. These are test-only approvals for three MOCK products
+  // (shaped as scripts/product-ages.mjs writes them) — the production age rule and src/data/productAges.json are unchanged.
+  const AGES = validateAgeRegistry({ products: {
+    'm-math-cards': { minYears: 6, maxYears: 8, smallParts: 'unknown', source: 'packaging', approvedBy: 'test', approvedAt: '2026-12-01' },
+    'm-puzzle-edu': { minYears: 6, maxYears: null, smallParts: 'unknown', source: 'packaging', approvedBy: 'test', approvedAt: '2026-12-01' },
+    'm-science-kit': { minYears: 7, maxYears: 10, smallParts: 'unknown', source: 'packaging', approvedBy: 'test', approvedAt: '2026-12-01' } } });
+  const local = discoverProductsLocal(q, MOCK_PRODUCTS, { ages: AGES });
+  assert.equal(local.status, 'ok', 'the local engine recommends only age-APPROVED products');
+  // without approvals the same request must NOT recommend anything for the age (the safety rule still holds)
+  assert.equal(discoverProductsLocal(q, MOCK_PRODUCTS).results.length, 0);
   const envs = [{ FAKE_MODE: 'error' }, { FAKE_MODE: 'timeout', AI_TIMEOUT_MS: '100' }, { FAKE_MODE: 'garbage' }, { ENVIRONMENT: 'production' }, { DAILY_AI_LIMIT: '1' }];
   _resetMemory();
   await worker.fetch(new Request('http://127.0.0.1:8799/ai/intent', { method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ query: 'دفتر' }) }), { ...BASE, DAILY_AI_LIMIT: '1' });
   for (const env of envs) {
     const p = createRemoteIntentProvider({ endpoint: 'http://127.0.0.1:8799/ai/intent', fetchImpl: viaWorker(env) });
     // 'always': force the call so each failure path is really exercised
-    const r = await discoverProducts(q, MOCK_PRODUCTS, { provider: p, timeoutMs: 2000, aiPolicy: 'always' });
+    const r = await discoverProducts(q, MOCK_PRODUCTS, { provider: p, timeoutMs: 2000, aiPolicy: 'always', ages: AGES });
     assert.equal(r.status, 'ok', JSON.stringify(env));
     assert.equal(r.engine, 'local', JSON.stringify(env));
     assert.ok(r.aiFallbackReason, JSON.stringify(env));
@@ -296,7 +305,7 @@ test('site + Worker failing in every way: search still answers with the LOCAL re
   }
   // network down entirely
   const down = createRemoteIntentProvider({ endpoint: 'http://127.0.0.1:8799/ai/intent', fetchImpl: async () => { throw new TypeError('fetch failed'); } });
-  const r = await discoverProducts(q, MOCK_PRODUCTS, { provider: down, aiPolicy: 'always' });
+  const r = await discoverProducts(q, MOCK_PRODUCTS, { provider: down, aiPolicy: 'always', ages: AGES });
   assert.equal(r.engine, 'local');
   assert.match(r.aiFallbackReason, /provider error/);
   assert.deepEqual(r.results.map((x) => x.id), local.results.map((x) => x.id));

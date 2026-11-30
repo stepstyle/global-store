@@ -25,7 +25,7 @@ import type { IntentProvider } from '../discovery/provider.ts';
 import type { DiscoveryIntent, DiscoveryResult, Recipient } from '../discovery/types.ts';
 import type { ServiceId, StoreKnowledge } from './knowledge.ts';
 import { SERVICE_PRICE_ANSWER } from './knowledge.ts';
-import { ammanDay, dayLineAr, weekLinesAr, openStatus, DAY_NAMES_AR } from './hours.ts';
+import { ammanDay, dayLineAr, weekLinesAr, openStatus, formatTimeAr, DAY_NAMES_AR } from './hours.ts';
 import { waLink, waText } from './whatsapp.ts';
 
 // ------------------------------------------------------------------ public types
@@ -128,6 +128,13 @@ const SCAN_RE = STEM('سكانر|سكان|scan') ;
 const SCAN2_RE = /مسح ضوئي/u;
 const SEND_FILE_RE = /(?:ابعت|ابعث|ارسل|ابعتلكم|ابعثلكم|بعتلكم|برسل|ابعت لكم)[\p{L}\s]{0,12}ملف|ملف (?:pdf|وورد|word|للطباعه)|(?:^|\s)(?:pdf|بي دي اف|وورد|word|docx?)(?=\s|$)/u;
 const GIFT_RE = W('هديه|هدايا|هديتي');
+/** «نسخة عن شهادة الميلاد» / «نسختين من الهوية» = a photocopy */
+const COPY_OF_RE = /(?:^|\s)(?:نسخه|نسختين|نسخ|كوبي)\s+(?:عن|من|طبق)(?=\s|$)/u;
+/** «متى بتجهزوا؟» / «قديش بياخد وقت؟» / «عالسريع»: a READY-TIME question — never answered with a time */
+export const READY_RE = /(?:متي|امتي|ايمتي)\s+(?:بتجهز|بيجهز|بتخلص|بتخلصو|جاهز|بيكون جاهز|بتكون جاهز|بستلم|بقدر استلم)|قديش بياخد|كم بياخد|بياخد وقت|بتاخد وقت|قديش بدها|كم بدها|وقت التجهيز|مده التجهيز|(?:^|\s)(?:عالسريع|مستعجل|مستعجله|بسرعه)(?=\s|$)|نفس اليوم/u;
+export const READY_ANSWER = 'موعد التجهيز بيعتمد على حجم طلبك وتفاصيله، والمكتبة بتأكدلك الموعد على واتساب قبل التنفيذ.';
+/** discount / "free" about a SERVICE: answered with the approved price sentence, nothing promised */
+export const SERVICE_DISCOUNT_RE = /(?:^|\s)(?:ال)?(?:خصم|خصومات|تخفيض|تنزيل|عرض|عروض)(?=\s|$)|ارخص|ببلاش|مجان|(?:^|\s)free(?=\s|$)|discount/u;
 
 const DOSSIER_RE = STEM('دوسي|ملزم|ملازم|مكثف|ملخص');
 const DOSSIER_PHRASE_RE = /اوراق عمل|ورق عمل|اسئله وزاره|اسئله الوزاره|اسئله سنوات|امتحانات سابقه|نماذج امتحان|بنك اسئله|كتب? (?:مدرسي|مدرسيه|المدرسه|المنهاج|الوزاره)|كتب? (?:لل)?(?:صف|توجيهي)/u;
@@ -138,7 +145,7 @@ const INFO_RES: [InfoKind, RegExp][] = [
   ['returns', /ارجاع|ترجيع|استرجاع|استبدال|ابدل|بدل المنتج|ارجع المنتج|ارجعه|ضمان/u],
   ['address', /وين محلكم|وين المكتبه|وين مكانكم|وينكم|وين موقعكم|عنوان|موقعكم|لوكيشن|location|كيف اوصلكم|خريطه/u],
   // not a bare «ساعات» / «ساعة»: the store sells clocks («ساعة مكتب»)
-  ['hours', /دوام|ساعات الدوام|ساعات العمل|ساعات دوام|بتفتحو|فاتحين|مفتوحين|مفتوحه|بتسكرو|مسكرين|امتي بتفتح|اوقات العمل|اوقات الدوام|بتفتح|بتسكر|opening hours|open now|working hours/u],
+  ['hours', /دوام|ساعات الدوام|ساعات العمل|ساعات دوام|بتفتحو|فاتحين|مفتوحين|مفتوحه|بتسكرو|مسكرين|امتي بتفتح|اوقات العمل|اوقات الدوام|بتفتح|بتسكر|(?:^|\s)(?:ب|بت|ت|بي)?فتحوا?(?=\s|$)|للساعه كم|لحد اي ساعه|لاي ساعه|لايمتي|لحد ايمتي|ليله (?:ال)?(?:خميس|جمعه|سبت|احد)|opening hours|open now|working hours/u],
   ['contact', /رقمكم|رقم التلفون|رقم الهاتف|تلفون|واتس|اتصل|تواصل|ايميل|email/u],
   ['order', /كيف اطلب|طريقه الطلب|كيف بطلب|كيف بدي اطلب|اعمل طلب|كيف اشتري|طريقه الشرا/u],
   ['discount', /(?:^|\s)(?:ال)?(?:خصم|خصومات)(?=\s|$)/u],
@@ -153,7 +160,7 @@ function detectInfo(t: string): InfoKind[] {
 /** which service the message names (null = none) */
 function detectService(t: string): ServiceId | 'giftWrap' | 'generic' | null {
   const print = has(t, PRINT_RE) || has(t, PRINTED_RE) || SEND_FILE_RE.test(t);
-  const copy = has(t, COPY_RE);
+  const copy = has(t, COPY_RE) || COPY_OF_RE.test(t);
   if (has(t, LAMINATION_RE)) return GIFT_RE.test(t) ? 'giftWrap' : 'lamination';
   if (has(t, BINDING_RE)) return 'binding';
   if (has(t, SCAN_RE) || SCAN2_RE.test(t)) return 'scan';
@@ -348,6 +355,8 @@ const NOW_RE = /(?:^|\s)(?:هلق|هلا|الحين|هسا|هسه|الان|now|�
 const TODAY_RE = /(?:^|\s)اليوم(?=\s|$)|today/u;
 const TOMORROW_RE = /(?:^|\s)(?:بكره|بكرا|tomorrow)(?=\s|$)/u;
 const HOLIDAY_RE = /عيد|اعياد|رمضان|عطله|عطل|مناسبه|مناسبات|holiday/u;
+const NIGHT_OF_RE = /(?:^|\s)ليله\s+((?:ال)?(?:احد|اثنين|اتنين|ثلاثا|ثلاثاء|اربعا|اربعاء|خميس|جمعه|سبت))(?=\s|$)/u;
+const AFTER_MIDNIGHT_RE = /بعد منتصف الليل|بعد نص الليل|بعد ال?12 بالليل|(?:^|\s)(?:ال|ب)?فجر(?=\s|$)/u;
 
 /**
  * Hours answer: the asked day(s) or the whole week, + "open now" in Amman time when it can be computed reliably.
@@ -363,7 +372,25 @@ function hoursLines(k: StoreKnowledge, t: string, now: Date, actions: AssistantA
   }
   const out: string[] = [];
   const today = ammanDay(now);
-  const days = DAY_WORDS.filter(([re]) => re.test(` ${t} `)).map(([, d]) => d);
+  // «ليلة الجمعة» = the night between Thursday and Friday -> Thursday's (late) hours
+  const night = NIGHT_OF_RE.exec(` ${t} `);
+  if (night) {
+    const d = DAY_WORDS.find(([re]) => re.test(` ${night[1]} `))?.[1];
+    if (d !== undefined) {
+      const eve = (d + 6) % 7;
+      out.push(`ليلة ${DAY_NAMES_AR[d]} يعني مسا ${DAY_NAMES_AR[eve]}: ${week[eve] ? dayLineAr(week, eve).replace(`${DAY_NAMES_AR[eve]}: `, '') : 'مسكّرين'}.`);
+      return out;
+    }
+  }
+  const named = DAY_WORDS.filter(([re]) => re.test(` ${t} `)).map(([, d]) => d);
+  // «الجمعة بعد منتصف الليل»: two possible nights — say both, from the approved schedule, and let the customer pick
+  if (AFTER_MIDNIGHT_RE.test(` ${t} `) && named.length === 1) {
+    const d = named[0], prev = (d + 6) % 7, next = (d + 1) % 7;
+    const spill = (x: number) => { const w = week[x]; return w && w.close > 24 * 60 ? `فاتحين لحد ${formatTimeAr(w.close)}` : 'مسكّرين (الدوام بيخلص 12:00 منتصف الليل)'; };
+    out.push(`قصدك أي ليلة؟\n• ليلة ${DAY_NAMES_AR[prev]} على ${DAY_NAMES_AR[d]} (فجر ${DAY_NAMES_AR[d]}): ${spill(prev)}.\n• ليلة ${DAY_NAMES_AR[d]} على ${DAY_NAMES_AR[next]} (فجر ${DAY_NAMES_AR[next]}): ${spill(d)}.`);
+    return out;
+  }
+  const days = named;
   if (TODAY_RE.test(` ${t} `) && today !== null) days.push(today);
   if (TOMORROW_RE.test(` ${t} `) && today !== null) days.push((today + 1) % 7);
   const asked = [...new Set(days)];
@@ -428,7 +455,7 @@ function dedupe(a: AssistantAction[]): AssistantAction[] {
   return a.filter((x) => (seen.has(x.label) ? false : (seen.add(x.label), true)));
 }
 
-function serviceReply(s: ServiceCtx, k: StoreKnowledge, opts: { deliveryAsked: boolean; priceAsked: boolean }): AssistantReply {
+function serviceReply(s: ServiceCtx, k: StoreKnowledge, opts: { deliveryAsked: boolean; priceAsked: boolean; readyAsked?: boolean; discountAsked?: boolean }): AssistantReply {
   if (!s.kind) {
     return reply({ topic: 'service', text: 'أكيد بساعدك. شو بدك بالزبط؟', question: SERVICE_Q.kind,
       actions: [wa(k, 'استفسار على واتساب', 'بدي أستفسر عن خدمات الطباعة والتصوير.', [], null, false)] });
@@ -452,7 +479,11 @@ function serviceReply(s: ServiceCtx, k: StoreKnowledge, opts: { deliveryAsked: b
     }
   }
   // service prices are never stated (owner decision): a price question always gets the same answer + WhatsApp
-  if (opts.priceAsked && info.available !== 'no') lines.push(SERVICE_PRICE_ANSWER);
+  if ((opts.priceAsked || opts.discountAsked) && info.available !== 'no') lines.push(SERVICE_PRICE_ANSWER);
+  // a discount / "free" question: no discount is promised and nothing is free unless the library says so
+  if (opts.discountAsked && info.available !== 'no') lines.push('وأي خصم أو عرض على الخدمات بتأكده المكتبة معك قبل التنفيذ.');
+  // ready time: never a time or a day from the assistant
+  if (opts.readyAsked && info.available !== 'no') lines.push(READY_ANSWER);
   if (opts.deliveryAsked || s.fulfilment === 'delivery') {
     const push = (x: string) => (opts.deliveryAsked && first ? lines.unshift(x) : lines.push(x));
     // available (owner), but no own fee / time / area is assumed: the library confirms them on WhatsApp
@@ -627,6 +658,13 @@ function shopHref(i: DiscoveryIntent): string {
   return c ? `/shop?category=${encodeURIComponent(c)}` : '/shop';
 }
 
+/** printed-material delivery (owner setting): available / not available / not confirmed — never a fee, time or area */
+export function printDeliveryLine(k: StoreKnowledge): string {
+  if (k.printDelivery === 'yes') return 'أكيد، منوصّل المطبوعات 👍 رسوم التوصيل والموعد والمنطقة بتأكدهم المكتبة معك على واتساب قبل التنفيذ.';
+  if (k.printDelivery === 'no') return 'توصيل الأوراق المطبوعة مش متاح حاليًا؛ بتقدر تستلمها من المكتبة.';
+  return 'توصيل الأوراق المطبوعة مش مؤكد عندي؛ المكتبة بتحكيلك إذا ممكن وكم الرسوم. (رسوم التوصيل المكتوبة بالموقع هي لطلبات المنتجات.)';
+}
+
 // ------------------------------------------------------------------ main entry
 export async function handleMessage(session: AssistantSession, rawInput: string, ctx: AssistantContext): Promise<{ session: AssistantSession; reply: AssistantReply }> {
   let raw: string;
@@ -661,7 +699,10 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
   // 2) services (printing, copying…)
   const svc = detectService(t) ?? (/^طباعه او تصوير$/.test(t) ? 'generic' : null);
   const info = detectInfo(t);
-  const priceAsked = /سعر|قديش|بكم|كم حق|كم بتاخذو|التكلفه|تكلفه|price/u.test(t);
+  const readyAsked = READY_RE.test(` ${t} `);
+  const discountAsked = SERVICE_DISCOUNT_RE.test(` ${t} `);
+  // «قديش بياخد وقت» is a ready-time question, not a price one
+  const priceAsked = /سعر|قديش|بكم|كم حق|كم بتاخذو|التكلفه|تكلفه|price/u.test(t.replace(/قديش (?:بياخد|بدها)|كم (?:بياخد|بدها)/gu, ' '));
   if (svc) {
     const prev = s.service;
     const kind = svc === 'generic' ? (prev?.kind ?? null) : svc;
@@ -670,7 +711,7 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
     sc.kind = kind;
     Object.assign(sc, stripUndef(parseServiceSlots(t, null)));
     if (kind === 'print' || kind === 'photoPrint') sc.finishing = sc.finishing.filter(Boolean);
-    const r = serviceReply(sc, k, { deliveryAsked: info.includes('delivery'), priceAsked });
+    const r = serviceReply(sc, k, { deliveryAsked: info.includes('delivery'), priceAsked, readyAsked, discountAsked });
     sc.introduced = sc.kind; markAsked(sc, r);
     s.service = sc; s.focus = 'service';
     return { session: s, reply: r };
@@ -683,12 +724,12 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
     const fromQuestion = /^(?:طباعه ملف|تصوير اوراق|تصوير هويه|طباعه صور)$/.test(t);
     if (Object.keys(slots).length || fromQuestion) {
       Object.assign(s.service, slots);
-      const r = serviceReply(s.service, k, { deliveryAsked: slots.fulfilment === 'delivery', priceAsked });
+      const r = serviceReply(s.service, k, { deliveryAsked: slots.fulfilment === 'delivery', priceAsked, readyAsked, discountAsked });
       markAsked(s.service, r);
       return { session: s, reply: r };
     }
-    if (priceAsked && !info.length) {
-      return { session: s, reply: serviceReply(s.service, k, { deliveryAsked: false, priceAsked: true }) };
+    if ((priceAsked || readyAsked || discountAsked) && !info.length) {
+      return { session: s, reply: serviceReply(s.service, k, { deliveryAsked: false, priceAsked, readyAsked, discountAsked }) };
     }
   }
   if (s.focus === 'dossier' && s.dossier) {
@@ -708,6 +749,11 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
     if (info.includes('delivery') && s.focus === 'service' && s.service) {
       s.service.fulfilment = 'delivery';
       return { session: s, reply: serviceReply(s.service, k, { deliveryAsked: true, priceAsked: false }) };
+    }
+    // "…وبتوصلوا؟" right after a dossier question: delivering the dossier (printed material), not store-order fees
+    if (info.includes('delivery') && s.focus === 'dossier' && s.dossier) {
+      const r = dossierReply(s.dossier, ctx);
+      return { session: s, reply: { ...r, text: `${printDeliveryLine(k)}\n${r.text}` } };
     }
     return { session: s, reply: infoReply(info, k, { text: t, now: ctx.now }) };
   }
