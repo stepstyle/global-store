@@ -29,12 +29,14 @@ const AI_URL = BACKEND_ENABLED ? String(import.meta.env.VITE_AI_INTENT_URL || ''
 let provider: ReturnType<typeof createRemoteIntentProvider> | null = null;
 try { provider = AI_URL ? createRemoteIntentProvider({ endpoint: AI_URL }) : null; } catch { provider = null; }
 
-// Phase 1 understanding layer: the FAKE provider (no network, no model), and ONLY in a local / test build that asks for
-// it explicitly (VITE_ASSISTANT_UNDERSTANDING=fake). Never in production. Without it the assistant behaves as before.
-const UNDERSTANDING_FAKE = !IS_LIVE && import.meta.env.VITE_ASSISTANT_UNDERSTANDING === 'fake';
+// Understanding layer for compound messages: the free rule-based parser ("local-rules", no network, no model), ONLY in
+// a local / test build that asks for it (VITE_ASSISTANT_UNDERSTANDING=fake or local-rules). Never in production until
+// the owner approves it. No real AI is wired into the site. Without it the assistant behaves as before.
+const UNDERSTANDING_MODE = import.meta.env.VITE_ASSISTANT_UNDERSTANDING;
+const UNDERSTANDING_LOCAL = !IS_LIVE && (UNDERSTANDING_MODE === 'fake' || UNDERSTANDING_MODE === 'local-rules');
 let understanding: UnderstandingProvider | null = null;
-if (UNDERSTANDING_FAKE) {
-  void import('../services/assistant/understandingFake.ts').then((m) => { understanding = m.createFakeUnderstandingProvider('ok'); }).catch(() => { understanding = null; });
+if (UNDERSTANDING_LOCAL) {
+  void import('../services/assistant/understandingFake.ts').then((m) => { understanding = m.createLocalRulesProvider(); }).catch(() => { understanding = null; });
 }
 
 // pages where a floating button would cover the page's own primary actions (checkout, cart, login, dashboard, the

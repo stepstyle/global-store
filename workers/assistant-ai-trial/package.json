@@ -1,0 +1,7 @@
+{
+  "name": "dairsharaf-assistant-ai-trial",
+  "private": true,
+  "type": "module",
+  "description": "TRIAL-only Workers AI understanding layer (phase 2). workers.dev only, auth + 100/day cap.",
+  "scripts": { "test": "node --test \"test/*.test.mjs\"" }
+}

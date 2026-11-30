@@ -1,0 +1,25 @@
+# TRIAL ONLY — assistant understanding layer on a real Workers AI model (phase 2, owner-approved scope).
+# ⛔ No routes / custom domains: workers.dev only. Not dairsharaf.com, not the order Worker, no Firebase.
+# ⛔ Free plan only: no paid model, no subscription. Hard cap 100 model calls per UTC day (clamped in code).
+# Secret (set with `wrangler secret put TRIAL_TOKEN`, never in this file or in a browser): a random 64-char token
+# held only by the local evaluation runner.
+name = "anta-assistant-ai-trial"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+workers_dev = true
+preview_urls = false
+
+[ai]
+binding = "AI"
+
+# daily / per-minute counters + a cache of VALIDATED plans (keyed by a hash, never the text)
+[[kv_namespaces]]
+binding = "TRIAL_KV"
+id = "REPLACE_WITH_TRIAL_KV_ID"
+
+[vars]
+DAILY_LIMIT = "100"
+RATE_PER_MIN = "10"
+AI_TIMEOUT_MS = "6000"
+# the two models compared (checked on the account before the trial)
+MODELS = "@cf/meta/llama-4-scout-17b-16e-instruct,@cf/google/gemma-4-26b-a4b-it"

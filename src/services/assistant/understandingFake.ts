@@ -101,3 +101,12 @@ export function createFakeUnderstandingProvider(mode: FakeMode = 'ok'): Understa
     },
   };
 }
+
+/**
+ * The same rule-based parser as a STANDALONE, FREE option (no network, no model, no quota): "local-rules".
+ * If a real model does not clearly beat it (phase 2), this is what the site can use for compound messages.
+ * Enabling it on the live site still needs the owner's separate approval.
+ */
+export function createLocalRulesProvider(): UnderstandingProvider {
+  return { id: 'local-rules', async understand(message) { return fakePlan(message); } };
+}

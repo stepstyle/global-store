@@ -568,6 +568,43 @@ function findDossierProducts(d: DossierCtx, products: readonly unknown[]): Shown
   return out;
 }
 
+/**
+ * The discovery lexicon still speaks an older taxonomy («رسم» -> ArtSupplies, «شنطة» -> Bags). The live store files
+ * those products under Stationery (colors-markers, drawing-books, clay-dough, school-bags, lunch-bags). When a
+ * requested category does NOT exist in the current catalogue, it is mapped to the store's own sub-categories.
+ * Data-driven: once the store has that category, nothing is mapped. Product data is never changed.
+ */
+const TAXONOMY_MAP: Record<string, { category: string; subs: string[] }> = {
+  'ArtSupplies/*': { category: 'Stationery', subs: ['colors-markers', 'drawing-books', 'clay-dough'] },
+  'ArtSupplies/colors': { category: 'Stationery', subs: ['colors-markers'] },
+  'ArtSupplies/brushes': { category: 'Stationery', subs: ['colors-markers', 'drawing-books'] },
+  'ArtSupplies/canvas': { category: 'Stationery', subs: ['drawing-books'] },
+  'ArtSupplies/craft': { category: 'Stationery', subs: ['clay-dough'] },
+  'Bags/*': { category: 'Stationery', subs: ['school-bags', 'lunch-bags'] },
+  'Bags/school': { category: 'Stationery', subs: ['school-bags'] },
+  'Bags/backpack': { category: 'Stationery', subs: ['school-bags'] },
+  'Bags/lunch': { category: 'Stationery', subs: ['lunch-bags'] },
+};
+export function alignTaxonomy(i: DiscoveryIntent, products: readonly unknown[]): DiscoveryIntent {
+  const present = new Set((products as { category?: string; categories?: string[] }[]).flatMap((p) => [p?.category, ...(p?.categories ?? [])]).filter(Boolean) as string[]);
+  const missing = (c: string) => !present.has(c);
+  if (!i.categories.some(missing) && !(i.needs ?? []).some((n) => missing(n.category))) return i;
+  const mapKey = (cat: string, sub: string | null) => TAXONOMY_MAP[`${cat}/${sub ?? '*'}`] ?? TAXONOMY_MAP[`${cat}/*`];
+  const needs = (i.needs ?? []).map((n) => {
+    if (!missing(n.category)) return n;
+    const m = n.subs.length ? n.subs.map((s) => mapKey(n.category, s)).find(Boolean) : mapKey(n.category, null);
+    return m ? { ...n, category: m.category as typeof n.category, subs: [...m.subs], key: `${m.category}/${m.subs.join('|')}`, specific: true } : n;
+  });
+  const categories = [...new Set(i.categories.map((c) => (missing(c) ? mapKey(c, null)?.category ?? c : c)))] as typeof i.categories;
+  const subCategories = [...new Set(i.subCategories.flatMap((cs) => {
+    const [c, s] = cs.split('/');
+    if (!missing(c)) return [cs];
+    const m = mapKey(c, s ?? null);
+    return m ? m.subs.map((x) => `${m.category}/${x}`) : [cs];
+  }))];
+  return { ...i, needs, categories, subCategories };
+}
+
 async function productReply(pc: ProductCtx, ctx: AssistantContext, rawText: string, fresh: boolean): Promise<AssistantReply> {
   const k = ctx.knowledge;
   const i = pc.intent;
@@ -591,7 +628,7 @@ async function productReply(pc: ProductCtx, ctx: AssistantContext, rawText: stri
     if (resp.engine === 'ai+local') engine = 'ai+local';
     if (resp.intent) pc.intent = resp.intent;
   } else {
-    resp = discoverWithIntent(i, ctx.products, { limit: RESULT_LIMIT + 4, ages: ctx.ages });
+    resp = discoverWithIntent(alignTaxonomy(i, ctx.products), ctx.products, { limit: RESULT_LIMIT + 4, ages: ctx.ages });
   }
   let results = resp.results;
   // free words only ("سكوتر كهربائي"): every word must be in the product's own text — no unrelated "closest" items

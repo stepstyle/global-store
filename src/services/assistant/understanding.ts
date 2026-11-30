@@ -158,3 +158,23 @@ export function validatePlan(raw: unknown, message: string): TurnPlan | null {
   const dedup = out.filter((i) => { const key = JSON.stringify([i.type, (i as { service?: string }).service, (i as { kind?: string }).kind]); return seen.has(key) ? false : (seen.add(key), true); });
   return { intents: dedup };
 }
+
+// ------------------------------------------------------------------ privacy before ANY external call
+/**
+ * Removes personal data from a customer message before it leaves the browser / reaches a model: e-mails, links,
+ * phone numbers (Jordanian and international), any run of 7+ digits (IDs, card / national numbers) and the name after
+ * «اسمي» / «انا اسمي» / «my name is». Quantities («30 ورقة», «2 نسخ») are kept: the plan needs them.
+ * Applied twice: by the caller and again inside the trial Worker.
+ */
+export function redactForModel(message: string): { text: string; redactions: number } {
+  let n = 0;
+  const sub = (re: RegExp, by: string) => (s: string) => s.replace(re, () => { n++; return by; });
+  const toLatin = (s: string) => s.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+  let t = toLatin(String(message ?? ''));
+  t = sub(/[^\s@]+@[^\s@]+\.[a-z]{2,}/gi, '[email]')(t);
+  t = sub(/https?:\/\/\S+|www\.\S+/gi, '[link]')(t);
+  t = sub(/(?:\+|00)?(?:\d[\s\-.]?){7,}\d/g, '[number]')(t);
+  // the name after «اسمي» / «my name is» (one or two words), keeping the customer's own lead words
+  t = t.replace(/((?:انا\s+)?(?:اسمي|إسمي)|my name is)\s+[^\s،,.؟?!]+(?:\s+(?!(?:و\S*|and|بدي|بدنا|عندي|i|want)(?:\s|$))[^\s،,.؟?!]+)?/giu, (_, lead: string) => { n++; return `${lead} [name]`; });
+  return { text: t.replace(/\s+/g, ' ').trim(), redactions: n };
+}
