@@ -1,6 +1,9 @@
 # TRIAL ONLY — assistant understanding layer on a real Workers AI model (phase 2, owner-approved scope).
 # ⛔ No routes / custom domains: workers.dev only. Not dairsharaf.com, not the order Worker, no Firebase.
 # ⛔ Free plan only: no paid model, no subscription. Hard cap 100 model calls per UTC day (clamped in code).
+# Quota = ONE SQLite-backed Durable Object (atomic transaction). KV is NOT used: it is eventually consistent and cannot
+# count safely under concurrency. SQLite Durable Objects are the only kind on the Workers Free plan; past the free
+# limits they return errors (no charge) — the Worker then fails closed (no model call).
 # Secret (set with `wrangler secret put TRIAL_TOKEN`, never in this file or in a browser): a random 64-char token
 # held only by the local evaluation runner.
 name = "anta-assistant-ai-trial"
@@ -12,10 +15,13 @@ preview_urls = false
 [ai]
 binding = "AI"
 
-# daily / per-minute counters + a cache of VALIDATED plans (keyed by a hash, never the text)
-[[kv_namespaces]]
-binding = "TRIAL_KV"
-id = "REPLACE_WITH_TRIAL_KV_ID"
+[[durable_objects.bindings]]
+name = "QUOTA"
+class_name = "TrialQuota"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["TrialQuota"]
 
 [vars]
 DAILY_LIMIT = "100"

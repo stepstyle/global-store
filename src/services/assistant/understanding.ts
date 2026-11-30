@@ -161,20 +161,39 @@ export function validatePlan(raw: unknown, message: string): TurnPlan | null {
 
 // ------------------------------------------------------------------ privacy before ANY external call
 /**
- * Removes personal data from a customer message before it leaves the browser / reaches a model: e-mails, links,
- * phone numbers (Jordanian and international), any run of 7+ digits (IDs, card / national numbers) and the name after
- * «اسمي» / «انا اسمي» / «my name is». Quantities («30 ورقة», «2 نسخ») are kept: the plan needs them.
- * Applied twice: by the caller and again inside the trial Worker.
+ * Best-effort removal of personal data from a customer message before it leaves the browser / reaches a model.
+ * Pattern based, so NOT a guarantee (a bare name with no lead word, a spelled-out number or an unusual address is not
+ * recognised) — that is why the trial uses synthetic messages only and nothing derived from a message is stored or logged.
+ * Removed: e-mails (also «name @ host.com» and «name at host dot com»), links, IBAN / account numbers, passport-style
+ * ids (letters + 6-9 digits), phone numbers and any run of 7+ digits (IDs, cards; spaces, dashes, dots, brackets
+ * allowed), the address after «عنواني / ساكن في / سكني / بيتي في / my address is / I live in» and street / building /
+ * floor parts (شارع، حي، عمارة، بناية، طابق، شقة، street, building…), and the name after «اسمي / إسمي / انا اسمي / الاسم
+ * / على اسم / باسم / معك|معاك (at the start) / my name is / I'm|I am|this is + Capitalised name».
+ * Quantities («30 ورقة», «2 نسخ») are kept: the plan needs them. Applied twice: by the caller and inside the trial Worker.
  */
+const STOP = '(?:و?بدي|بدنا|بدّي|ممكن|كم|هل|عندي|اريد|أريد|لو|please|and|i|want|need|can|how)';
+const WORD = '[^\\s،,.؟?!:؛;]+';
+const NEXT = (max: number, w = WORD) => `(?:\\s+(?!${STOP}(?:\\s|$))${w}){0,${max}}`;
+const ADDR_WORD = '[^\\s.؟?!:؛;]+'; // an address may contain commas («شارع وصفي التل، تلاع العلي»)
+const START = '(?<=^|[\\s،,.(:؛;])';
 export function redactForModel(message: string): { text: string; redactions: number } {
   let n = 0;
   const sub = (re: RegExp, by: string) => (s: string) => s.replace(re, () => { n++; return by; });
+  const keepLead = (re: RegExp, by: string) => (s: string) => s.replace(re, (_m: string, lead: string) => { n++; return `${lead} ${by}`; });
   const toLatin = (s: string) => s.replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660)).replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
-  let t = toLatin(String(message ?? ''));
-  t = sub(/[^\s@]+@[^\s@]+\.[a-z]{2,}/gi, '[email]')(t);
+  let t = toLatin(String(message ?? '')).replace(/[​-‏‪-‮⁦-⁩]/g, '');
+  t = sub(/[^\s@،,]+\s*@\s*[^\s@،,]+\s*\.\s*[a-z]{2,}/gi, '[email]')(t);
+  t = sub(/\b[a-z0-9._-]+\s+(?:at|\[at\]|\(at\))\s+[a-z0-9-]+\s+(?:dot|\.)\s+[a-z]{2,}\b/gi, '[email]')(t);
   t = sub(/https?:\/\/\S+|www\.\S+/gi, '[link]')(t);
-  t = sub(/(?:\+|00)?(?:\d[\s\-.]?){7,}\d/g, '[number]')(t);
-  // the name after «اسمي» / «my name is» (one or two words), keeping the customer's own lead words
-  t = t.replace(/((?:انا\s+)?(?:اسمي|إسمي)|my name is)\s+[^\s،,.؟?!]+(?:\s+(?!(?:و\S*|and|بدي|بدنا|عندي|i|want)(?:\s|$))[^\s،,.؟?!]+)?/giu, (_, lead: string) => { n++; return `${lead} [name]`; });
+  t = sub(/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,8}(?:\s?[A-Z0-9]{1,4})?\b/gi, '[number]')(t);
+  t = sub(/\b[A-Z]{1,2}\d{6,9}\b/gi, '[id]')(t);
+  t = sub(/(?:\+|00)?\(?\d(?:[\s\-.()]{0,2}\d){6,}/g, '[number]')(t);
+  // addresses: after a lead phrase (up to 7 words, stops at punctuation / «بدي…»), then any remaining street/building part
+  t = keepLead(new RegExp(`${START}((?:و)?(?:عنواني|عنوانّي|عنوان(?:\\s+(?:البيت|بيتي|التوصيل|التسليم))|ساكن(?:ة)?\\s+(?:في|ب)|ساكنين\\s+(?:في|ب)|سكني|بيتي\\s+(?:في|ب)|بيتنا\\s+(?:في|ب)|my address is|my address:|address:|i live (?:in|at|on)|deliver to|ship to))\\s*:?\\s*${ADDR_WORD}${NEXT(7, ADDR_WORD)}`, 'giu'), '[address]')(t);
+  t = sub(new RegExp(`${START}(?:و)?(?:شارع|ش\\.|حي|ضاحية|عمارة|عماره|بناية|بنايه|مبنى|طابق|ط\\.|شقة|شقه|street|st\\.|road|rd\\.|building|bldg|apt|apartment|floor)\\s+${WORD}${NEXT(1)}`, 'giu'), '[address]')(t);
+  // names: one or two words after a lead, keeping the customer's own lead words
+  t = keepLead(new RegExp(`${START}((?:و)?(?:(?:انا|أنا)\\s+)?(?:اسمي|إسمي|الاسم|الإسم|على\\s+اسم|على\\s+إسم|باسم|بإسم)|my name is|name:)\\s*:?\\s*${WORD}${NEXT(1)}`, 'giu'), '[name]')(t);
+  t = keepLead(new RegExp(`^((?:(?:مرحبا|مرحباً|السلام عليكم|هاي|اهلين|أهلين)\\S*\\s+)?(?:معك|معاك|معكم|معاكم))\\s+${WORD}${NEXT(1)}`, 'iu'), '[name]')(t);
+  t = keepLead(/(?<=^|[\s,.(])((?:[Ii]'m|I am|[Tt]his is|[Ii]t's))\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?/gu, '[name]')(t);
   return { text: t.replace(/\s+/g, ' ').trim(), redactions: n };
 }

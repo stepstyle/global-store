@@ -90,9 +90,18 @@ async function engines() {
   const models = arg('--models', '@cf/meta/llama-4-scout-17b-16e-instruct,@cf/google/gemma-4-26b-a4b-it').split(',').filter(Boolean);
   if (args.includes('--mock-worker')) {
     // runner self-check: the trial Worker in-process, its "model" = the rule parser (no network)
-    const worker = (await import('../../workers/assistant-ai-trial/src/index.js')).default;
-    const store = new Map();
-    const env = { TRIAL_TOKEN: 'm'.repeat(64), DAILY_LIMIT: '100', RATE_PER_MIN: '20', MODELS: models.join(','), TRIAL_KV: { get: async (k) => store.get(k) ?? null, put: async (k, v) => store.set(k, String(v)) },
+    const { default: worker, TrialQuota } = await import('../../workers/assistant-ai-trial/src/index.js');
+    // the real quota class on a minimal in-memory SQL shim (the real runtime is checked by test/runtime.miniflare.mjs)
+    const rows = new Map();
+    const sql = { exec(q, ...a) {
+      if (q.startsWith('SELECT')) return { toArray: () => (rows.has(a[0]) ? [{ n: rows.get(a[0]) }] : []) };
+      if (q.startsWith('INSERT')) rows.set(a[0], a[1]);
+      if (q.startsWith('DELETE')) for (const k of [...rows.keys()]) if ((k.startsWith('min:') && k !== a[0]) || (k.startsWith('calls:') && k !== a[1])) rows.delete(k);
+      return { toArray: () => [] };
+    } };
+    const quotaObject = new TrialQuota({ storage: { sql, transactionSync: (fn) => fn() } });
+    const QUOTA = { idFromName: (n) => n, get: () => ({ fetch: (u, init) => quotaObject.fetch(new Request(u, init)) }) };
+    const env = { TRIAL_TOKEN: 'm'.repeat(64), DAILY_LIMIT: '100', RATE_PER_MIN: '20', MODELS: models.join(','), QUOTA,
       AI: { run: async (_m, input) => ({ response: fakePlan(JSON.parse(input.messages[1].content).message), usage: { prompt_tokens: 1000, completion_tokens: 60 } }) } };
     let clock = Date.UTC(2026, 11, 2, 9, 0);
     const fetchImpl = async (u, init) => { clock += 7000; return worker.fetch(new Request(u, init), env, {}, { now: clock }); };
