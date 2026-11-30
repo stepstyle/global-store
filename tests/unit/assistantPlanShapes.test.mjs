@@ -96,3 +96,78 @@ test('the refusal reason is a closed vocabulary: model-written key names / value
     assert.match(reason, /^[A-Z_]{3,30}(?::[A-Za-z]{2,20}(?:\.[A-Za-z]{2,20})?)?$/, reason);
   }
 });
+
+// ---------------------------------------------------------------- v2 slot schema (one array per intent type)
+import { PLAN_JSON_SCHEMA } from '../../src/services/assistant/understanding.ts';
+const SLOTS = ['service', 'dossier', 'product', 'hours', 'info'];
+const FIELDS = Object.fromEntries(SLOTS.map((s) => [s, Object.keys(PLAN_JSON_SCHEMA.properties[s].items.properties)]));
+const EMPTY = { service: [], dossier: [], product: [], printDelivery: false, hours: [], info: [] };
+const slot = (o) => ({ ...EMPTY, ...o });
+// one valid value per field, for a message that names everything needed
+const VAL = { service: 'print', pages: 10, copies: 2, color: 'color', sides: 2, fileType: 'pdf', wantsDelivery: true, asksPrice: true, asksReadyTime: true,
+  asksDiscount: true, subject: 'رياضيات', grade: 'توجيهي', semester: 'الفصل الأول', asksDelivery: true, query: 'دفتر', when: 'day', day: 6, kind: 'payment' };
+const ALLM = 'بدي أطبع 10 ورقات 2 نسخ ودوسية رياضيات ودفتر يوم السبت';
+const REQ = { service: { service: 'print' }, dossier: {}, product: { query: 'دفتر' }, hours: { when: 'day' }, info: { kind: 'payment' } };
+
+test('SCHEMA v2: no union types; each slot item lists exactly the fields checkPlan accepts for that type', () => {
+  assert.doesNotMatch(JSON.stringify(PLAN_JSON_SCHEMA), /anyOf|oneOf|allOf|\$ref/);
+  assert.equal(PLAN_JSON_SCHEMA.additionalProperties, false);
+  assert.deepEqual(Object.keys(PLAN_JSON_SCHEMA.properties).sort(), ['dossier', 'hours', 'info', 'printDelivery', 'product', 'service']);
+  for (const s of SLOTS) {
+    assert.equal(PLAN_JSON_SCHEMA.properties[s].items.additionalProperties, false, s);
+    // every own field is accepted…
+    const item = { ...REQ[s], ...Object.fromEntries(FIELDS[s].map((f) => [f, VAL[f]])) };
+    ok(slot({ [s]: [item] }), ALLM);
+    // …and every field of ANOTHER type is refused on this type (true and false values alike)
+    for (const f of Object.values(FIELDS).flat().filter((x) => !FIELDS[s].includes(x))) {
+      refused(slot({ [s]: [{ ...REQ[s], [f]: VAL[f] }] }), ALLM, `CROSS_TYPE_KEY:${s}.${f}`);
+      if (typeof VAL[f] === 'boolean') refused(slot({ [s]: [{ ...REQ[s], [f]: false }] }), ALLM, `CROSS_TYPE_KEY:${s}.${f}`);
+    }
+  }
+});
+
+test('SCHEMA v2: shape rules (mixed shapes, a type field, bad slots, totals, nulls)', () => {
+  const p = ok(slot({ service: [{ service: 'idCopy' }, { service: 'lamination' }], printDelivery: true }), 'بدي أصور هوية وأغلفها وتوصلوها').plan;
+  assert.deepEqual(p.intents, [{ type: 'service', service: 'idCopy' }, { type: 'service', service: 'lamination' }, { type: 'printDelivery' }]);
+  refused(EMPTY, MSG.N6, 'NO_INTENTS');
+  refused(slot({ info: [{ kind: 'delivery' }, { kind: 'payment' }], hours: [{ when: 'today' }, { when: 'now' }] }), MSG.N6, 'TOO_MANY_INTENTS');
+  refused({ ...EMPTY, intents: [] }, MSG.N6, 'EXTRA_TOP_KEY');
+  refused(slot({ answer: 'x' }), MSG.N6, 'EXTRA_TOP_KEY');
+  refused(slot({ info: [{ type: 'hours', kind: 'delivery' }] }), MSG.N6, 'CROSS_TYPE_KEY:info.type');
+  refused(slot({ printDelivery: 'yes' }), MSG.N6, 'BAD_SLOT:printDelivery');
+  refused(slot({ product: { query: 'x' } }), MSG.N6, 'BAD_SLOT:product');
+  refused(slot({ info: [null] }), MSG.N6, 'BAD_INTENT');
+  ok({ service: null, dossier: null, product: null, printDelivery: null, hours: [{ when: 'today', day: null }], info: [{ kind: 'delivery' }] }, MSG.N6, ['hours', 'info:delivery']);
+  refused(slot({ info: [{ kind: null }] }), MSG.N6, 'NULL_REQUIRED:info.kind');
+});
+
+test('SCHEMA v2 ATTACKS: prices, stock, toy ages, ready times, availability cannot ride on any slot item', () => {
+  const m = 'بدي هدية لابني وكمان بدي أطبع 10 ورقات ودوسية علوم';
+  for (const extra of [{ price: 1 }, { stock: 3 }, { available: true }, { age: 7 }, { readyAt: 'بكرة' }, { readyTime: '10:00' }, { freeDelivery: true }]) {
+    for (const s of SLOTS) refused(slot({ [s]: [{ ...REQ[s], ...extra }] }), m, 'UNKNOWN_KEY:other');
+  }
+  refused(slot({ dossier: [{ subject: 'علوم', asksReadyTime: true }] }), m, 'CROSS_TYPE_KEY:dossier.asksReadyTime');
+  refused(slot({ product: [{ query: 'هدية لعمر 7' }] }), m, 'QUERY_NOT_IN_MESSAGE');
+  refused(slot({ product: [{ query: 'هدية متوفرة' }] }), m, 'QUERY_NOT_IN_MESSAGE');
+  refused(slot({ hours: [{ when: 'tomorrow', day: 2 }] }), 'بدي أطبع 10 ورقات', 'DAY_NOT_IN_TEXT');
+});
+
+test('NUMBERS: the dual is 2 for the matching field only; no other number is inferred', () => {
+  ok(slot({ service: [{ service: 'photoPrint', pages: 2 }] }), 'بدي أطبع صورتين شخصي');
+  ok(slot({ service: [{ service: 'copy', copies: 2 }] }), 'بدي أصور الورقة نسختين');
+  refused(slot({ service: [{ service: 'copy', copies: 2 }] }), 'بدي أصور صورتين', 'NUMBER_NOT_IN_TEXT:copies');
+  refused(slot({ service: [{ service: 'print', pages: 2 }] }), 'بدي أطبع ملف وجهين', 'NUMBER_NOT_IN_TEXT:pages');
+  refused(slot({ service: [{ service: 'print', pages: 3 }] }), 'بدي أطبع صورتين', 'NUMBER_NOT_IN_TEXT:pages');
+  refused(slot({ service: [{ service: 'print', pages: 2 }] }), 'بعد يومين بدي أطبع', 'NUMBER_NOT_IN_TEXT:pages');
+  refused(slot({ service: [{ service: 'print', pages: 1 }] }), 'بدي أطبع ورقة', 'NUMBER_NOT_IN_TEXT:pages');
+});
+
+test('SCAN vs PHOTOCOPY: a plan may not contradict the message; separate services stay separate', () => {
+  refused(slot({ service: [{ service: 'idCopy' }] }), 'بدي أعمل سكان لهوية', 'CONTRADICTS_MESSAGE:idCopy');
+  refused(slot({ service: [{ service: 'copy' }] }), 'بدي أعمل سكان لعقد', 'CONTRADICTS_MESSAGE:copy');
+  refused(slot({ service: [{ service: 'scan' }] }), 'بدي أصور هويتي', 'CONTRADICTS_MESSAGE:scan');
+  ok(slot({ service: [{ service: 'scan' }] }), 'بدي أعمل سكان لهوية');
+  ok(slot({ service: [{ service: 'idCopy' }] }), 'بدي أصور هويتي');
+  ok(slot({ service: [{ service: 'idCopy' }, { service: 'scan' }, { service: 'lamination' }] }), 'بدي أصور هوية وأعمل سكان للعقد وأغلف الشهادة');
+  ok(slot({ service: [{ service: 'print' }, { service: 'scan' }] }), 'بدي أعمل سكان لأوراق وبعدين أطبعهم');
+});

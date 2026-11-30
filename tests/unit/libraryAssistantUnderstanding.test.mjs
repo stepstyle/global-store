@@ -58,12 +58,14 @@ test('validatePlan: a day is accepted only when the message names a day', () => 
 });
 
 test('the JSON schema has no field for prices, stock, ages, times or availability', () => {
-  const fields = Object.keys(PLAN_JSON_SCHEMA.properties.intents.items.properties);
+  const slots = Object.entries(PLAN_JSON_SCHEMA.properties).filter(([, s]) => s.type === 'array');
+  const fields = [...new Set(slots.flatMap(([, s]) => Object.keys(s.items.properties)))];
+  for (const [, s] of slots) assert.equal(s.items.additionalProperties, false);
   // whole field names (a substring test would flag «pages» for «age»)
   const FORBIDDEN = /^(?:price|prices|cost|stock|qty|quantity|age|ages|minAge|time|readyAt|readyTime|date|eta|available|availability|reply|text|message|answer)$/i;
   for (const f of fields) assert.doesNotMatch(f, FORBIDDEN, f);
   assert.deepEqual(fields.filter((f) => /price|stock|time|date|avail|reply|message/i.test(f) && !/^asks/.test(f)), [], 'only «asks…» flags mention a price / time (they ask, never state)');
-  assert.equal(PLAN_JSON_SCHEMA.properties.intents.items.additionalProperties, false);
+  assert.equal(PLAN_JSON_SCHEMA.additionalProperties, false);
 });
 
 // ---------------------------------------------------------------- router

@@ -25,7 +25,7 @@ import type { IntentProvider } from '../discovery/provider.ts';
 import type { DiscoveryIntent, DiscoveryResult, Recipient } from '../discovery/types.ts';
 import type { ServiceId, StoreKnowledge } from './knowledge.ts';
 import { SERVICE_PRICE_ANSWER } from './knowledge.ts';
-import { validatePlan, type PlanIntent, type TurnPlan, type UnderstandingProvider } from './understanding.ts';
+import { validatePlan, redactForModel, DUAL_FOR, type PlanIntent, type TurnPlan, type UnderstandingProvider } from './understanding.ts';
 import { WA_MAX_TEXT } from './whatsapp.ts';
 import { ammanDay, dayLineAr, weekLinesAr, openStatus, formatTimeAr, DAY_NAMES_AR } from './hours.ts';
 import { waLink, waText } from './whatsapp.ts';
@@ -45,6 +45,8 @@ export interface AssistantReply {
   question: { text: string; options: string[] } | null;
   actions: AssistantAction[];
   engine: 'local' | 'ai+local' | 'understanding+local';
+  /** why the understanding layer was asked (evaluation / diagnostics only) */
+  route?: 'compound' | 'low-confidence';
 }
 
 type Slot = 'recipient' | 'age';
@@ -188,6 +190,9 @@ export function parseServiceSlots(t: string, lastAsked: ServiceSlot | null): Par
   else if (/نسخه (?:وحده|واحده)/u.test(t)) s.copies = 1;
   if (/صوره (?:وحده|واحده)/u.test(t)) s.pages = 1;
   else if (/(?:^|\s)نسختين(?=\s|$)/u.test(t)) s.copies = 2;
+  // the Arabic dual = 2, closed list only (DUAL_FOR; «وجهين» is two-sided, not a quantity)
+  if (s.pages === undefined && DUAL_FOR.pages.test(t)) s.pages = 2;
+  if (s.copies === undefined && DUAL_FOR.copies.test(t)) s.copies = 2;
   const bare = /^(\d{1,4})$/.exec(t.trim());
   if (bare && lastAsked === 'pages') s.pages = Number(bare[1]);
   if (bare && lastAsked === 'copies') s.copies = Number(bare[1]);
@@ -723,7 +728,17 @@ const JOINER_RE = /(?:^|\s)(?:وكمان|كمان|وبنفس الوقت|بنفس
  * Should a compound-capable provider be asked? Only when the message carries 2+ different requests (or a joiner and
  * one): a clear single request never costs a provider call (a real model is paid per call beyond the free quota).
  */
-export function looksCompound(t: string): boolean {
+// a second question/clause: «…؟ وبتوصلوها» / «…، وكمان…». norm() drops ؟ and ،, so this is read on the RAW text.
+// A leading greeting / politeness clause («مرحبا، …», «لو سمحت، …») is not a second request.
+const GREETING_CLAUSE_RE = /^(?:مرحبا|مرحبتين|اهلين|أهلين|اهلا|أهلا|هاي|السلام عليكم|سلام|صباح الخير|مساء الخير|لو سمحت|لو سمحتي|يعطيك العافيه|يعطيك العافية|عفوا|عفواً|hi|hello)\s*$/iu;
+function rawClauses(raw: string): number {
+  return raw.split(/[؟?،,؛;\n]+/u).map((c) => c.trim()).filter((c) => c && !GREETING_CLAUSE_RE.test(c)).length;
+}
+// «و» + a 2nd-person verb starts a second question in Jordanian speech: «…كيمياء وبتبعتوها», «…وتعملولي». Only AFTER
+// other words: a message that STARTS with it («وبتوصلوا؟») is a follow-up to the topic in focus, not a second request.
+const VERB_JOIN_RE = /\S\s+وب?ت[^\s]{3,}/u;
+
+export function looksCompound(t: string, raw?: string): boolean {
   const T = ` ${t} `;
   const serviceHit = has(t, PRINT_RE) || has(t, PRINTED_RE) || SEND_FILE_RE.test(t) || has(t, COPY_RE) || COPY_OF_RE.test(t)
     || has(t, LAMINATION_RE) || has(t, BINDING_RE) || has(t, SCAN_RE) || SCAN2_RE.test(t);
@@ -736,7 +751,19 @@ export function looksCompound(t: string): boolean {
     has(t, LAMINATION_RE), has(t, BINDING_RE), has(t, SCAN_RE) || SCAN2_RE.test(t),
     has(t, DOSSIER_RE) || DOSSIER_PHRASE_RE.test(t), productHit,
   ].filter(Boolean).length + detectInfo(t).length;
-  return signals >= 2 || (JOINER_RE.test(t) && signals >= 1);
+  const joined = JOINER_RE.test(t) || VERB_JOIN_RE.test(t) || (raw !== undefined && rawClauses(raw) >= 2);
+  return signals >= 2 || (joined && signals >= 1);
+}
+
+/** a message the local engine could not read at all, long enough to be a real request (one model call at most) */
+const LOW_CONFIDENCE_MIN_WORDS = 3;
+/**
+ * Worth ONE low-confidence model call: 3+ words and NO personal data at all. A message carrying a name / phone / e-mail
+ * / address / ID («اسمي … ورقمي …») is never sent on this route — even redacted, it is mostly the customer's details.
+ */
+function lowConfidenceWorthAsking(raw: string, t: string): boolean {
+  if (t.split(' ').filter(Boolean).length < LOW_CONFIDENCE_MIN_WORDS) return false;
+  return redactForModel(raw).redactions === 0;
 }
 
 /** provider -> validated plan -> executed with the SAME answer code; null = let the local engine answer */
@@ -878,9 +905,11 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
 
   // 0) a compound message and an understanding provider: plan -> strict validation -> the same answer code.
   //    Any provider error, timeout, invalid / single-intent plan -> the local engine below answers as before.
-  if (ctx.understanding && looksCompound(t)) {
+  let understandingTried = false;
+  if (ctx.understanding && looksCompound(t, raw)) {
+    understandingTried = true;
     const done = await understandTurn(s, raw, t, ctx);
-    if (done) return done;
+    if (done) return { session: done.session, reply: { ...done.reply, route: 'compound' } };
   }
 
   // 1) dossiers / school material
@@ -984,12 +1013,27 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
     const pc: ProductCtx = continuing && s.product
       ? { intent: mergeProduct(s.product.intent, parsed), gift: s.product.gift || gift, asked: s.product.asked }
       : { intent: parsed, gift, asked: [] };
+    const beforeProduct = structuredCloneSafe(s);
     s.product = pc; s.focus = 'product';
     const r = await productReply(pc, ctx, raw, !continuing);
+    // LOW CONFIDENCE: free words only (no product type, not a gift), nothing found, a new request — the local reading
+    // is a guess. One understanding attempt; failure -> this same safe local «not found» answer.
+    if (ctx.understanding && !understandingTried && !continuing && !gift && !hasType(parsed) && r.products.length === 0
+      && lowConfidenceWorthAsking(raw, t)) {
+      understandingTried = true;
+      const done = await understandTurn(beforeProduct, raw, t, ctx);
+      if (done) return { session: done.session, reply: { ...done.reply, route: 'low-confidence' } };
+    }
     return { session: s, reply: r };
   }
   if (thanks) return { session: s, reply: reply({ topic: 'greeting', text: 'العفو، تحت أمرك 🌷 إذا بدك إشي ثاني احكيلي.' }) };
   if (greet) return { session: s, reply: reply({ topic: 'greeting', text: `أهلا وسهلا بمكتبة دير شرف العلمية 🌷 كيف بقدر أساعدك؟`, question: { text: 'شو بتحب؟', options: [...START_OPTIONS] } }) };
+  // LOW CONFIDENCE: the local engine read nothing it can answer. One understanding attempt (never twice per message);
+  // a failed / invalid / timed-out plan -> the same safe «ما فهمت» answer below.
+  if (ctx.understanding && !understandingTried && lowConfidenceWorthAsking(raw, t)) {
+    const done = await understandTurn(s, raw, t, ctx);
+    if (done) return { session: done.session, reply: { ...done.reply, route: 'low-confidence' } };
+  }
   return { session: s, reply: reply({ topic: 'help', text: 'ما فهمت عليك منيح. بتقدر تسألني عن منتج أو هدية، أو طباعة وتصوير، أو دوسيات، أو التوصيل والدفع.',
     question: { text: 'شو بتحب؟', options: [...START_OPTIONS] }, actions: [wa(k, 'احكي مع المكتبة على واتساب', 'عندي سؤال:', [raw.slice(0, 200)], null, false)] }) };
 }

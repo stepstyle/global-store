@@ -38,48 +38,69 @@ export interface UnderstandingProvider {
   understand(message: string, opts: { context: { focus: string | null }; signal: AbortSignal }): Promise<unknown>;
 }
 
-/** The JSON schema a real model would be asked to fill (closed; additionalProperties false everywhere). */
+/** every field a model may fill, per intent type — the ONE source for the schema below and for checkPlan() */
+const FIELD_SCHEMA = {
+  service: {
+    service: { type: 'string', enum: [...PLAN_SERVICES] },
+    pages: { type: 'integer', minimum: 1, maximum: 5000 }, copies: { type: 'integer', minimum: 1, maximum: 500 },
+    color: { type: 'string', enum: ['color', 'bw'] }, sides: { type: 'integer', enum: [1, 2] }, fileType: { type: 'string', enum: ['pdf', 'word', 'image'] },
+    wantsDelivery: { type: 'boolean' }, asksPrice: { type: 'boolean' }, asksReadyTime: { type: 'boolean' }, asksDiscount: { type: 'boolean' },
+  },
+  dossier: {
+    subject: { type: 'string', enum: [...PLAN_SUBJECTS] }, grade: { type: 'string', enum: [...PLAN_GRADES] }, semester: { type: 'string', enum: [...PLAN_SEMESTERS] },
+    asksPrice: { type: 'boolean' }, asksDelivery: { type: 'boolean' },
+  },
+  product: { query: { type: 'string', maxLength: 60 } },
+  printDelivery: {},
+  hours: { when: { type: 'string', enum: [...PLAN_HOURS_WHEN] }, day: { type: 'integer', minimum: 0, maximum: 6 } },
+  info: { kind: { type: 'string', enum: [...PLAN_INFO] } },
+} as const;
+const SLOT_REQUIRED: Record<string, string[]> = { service: ['service'], dossier: [], product: ['query'], hours: ['when'], info: ['kind'] };
+const slotArray = (t: keyof typeof FIELD_SCHEMA) => ({
+  type: 'array', maxItems: MAX_INTENTS,
+  items: { type: 'object', additionalProperties: false, required: SLOT_REQUIRED[t], properties: FIELD_SCHEMA[t] },
+});
+/**
+ * The JSON schema a real model is asked to fill — v2 "slots": ONE array per intent type, each item holding ONLY that
+ * type's fields (additionalProperties false everywhere). No anyOf / oneOf (not documented for Workers AI JSON mode), so a
+ * plain-object decoder cannot put «when» on a service or «wantsDelivery» on a product (round 1+2 Scout refusals).
+ * checkPlan() accepts this shape and the internal {intents:[…]} shape, with the same strict rules for both.
+ */
 export const PLAN_JSON_SCHEMA = Object.freeze({
-  type: 'object', additionalProperties: false, required: ['intents'],
+  type: 'object', additionalProperties: false,
+  required: ['service', 'dossier', 'product', 'printDelivery', 'hours', 'info'],
   properties: {
-    intents: {
-      type: 'array', minItems: 1, maxItems: MAX_INTENTS,
-      items: {
-        type: 'object', additionalProperties: false, required: ['type'],
-        properties: {
-          type: { type: 'string', enum: ['service', 'dossier', 'product', 'printDelivery', 'hours', 'info'] },
-          service: { type: 'string', enum: [...PLAN_SERVICES] },
-          pages: { type: 'integer', minimum: 1, maximum: 5000 }, copies: { type: 'integer', minimum: 1, maximum: 500 },
-          color: { type: 'string', enum: ['color', 'bw'] }, sides: { type: 'integer', enum: [1, 2] },
-          fileType: { type: 'string', enum: ['pdf', 'word', 'image'] },
-          wantsDelivery: { type: 'boolean' }, asksPrice: { type: 'boolean' }, asksReadyTime: { type: 'boolean' }, asksDiscount: { type: 'boolean' }, asksDelivery: { type: 'boolean' },
-          subject: { type: 'string', enum: [...PLAN_SUBJECTS] }, grade: { type: 'string', enum: [...PLAN_GRADES] }, semester: { type: 'string', enum: [...PLAN_SEMESTERS] },
-          query: { type: 'string', maxLength: 60 },
-          when: { type: 'string', enum: [...PLAN_HOURS_WHEN] }, day: { type: 'integer', minimum: 0, maximum: 6 },
-          kind: { type: 'string', enum: [...PLAN_INFO] },
-        },
-      },
-    },
+    service: slotArray('service'), dossier: slotArray('dossier'), product: slotArray('product'),
+    printDelivery: { type: 'boolean' },
+    hours: slotArray('hours'), info: slotArray('info'),
   },
 });
+const SLOT_KEYS = ['service', 'dossier', 'product', 'printDelivery', 'hours', 'info'] as const;
 
-const ALLOWED_KEYS: Record<PlanIntent['type'], readonly string[]> = {
-  service: ['type', 'service', 'pages', 'copies', 'color', 'sides', 'fileType', 'wantsDelivery', 'asksPrice', 'asksReadyTime', 'asksDiscount'],
-  dossier: ['type', 'subject', 'grade', 'semester', 'asksPrice', 'asksDelivery'],
-  product: ['type', 'query'],
-  printDelivery: ['type'],
-  hours: ['type', 'when', 'day'],
-  info: ['type', 'kind'],
-};
+const ALLOWED_KEYS = Object.fromEntries(Object.entries(FIELD_SCHEMA).map(([t, f]) => [t, ['type', ...Object.keys(f)]])) as unknown as Record<PlanIntent['type'], readonly string[]>;
 const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const isBool = (v: unknown) => v === undefined || typeof v === 'boolean';
 const inList = (list: readonly unknown[], v: unknown) => list.includes(v as never);
 const DAY_IN_TEXT = /احد|اثنين|اتنين|تنين|ثلاثا|تلاتا|اربعا|خميس|جمعه|سبت|اليوم|بكره|بكرا|sunday|monday|tuesday|wednesday|thursday|friday|saturday|today|tomorrow/u;
 
-/** "30" must be written in the message (digits or number words), as the same number — never invented */
-function numberInText(n: number, normalizedDigits: string): boolean {
-  return tokenize(normalizedDigits).some((t) => /^\d+$/.test(t) && Number(t) === n);
+/**
+ * Arabic DUAL of a countable noun = the quantity 2, only for a closed list and only for the matching field
+ * («صورتين / ورقتين / صفحتين» -> pages 2, «نسختين» -> copies 2). Not «وجهين» (= two-sided, a `sides` value), not
+ * time words («يومين», «ساعتين»), not anything else. Normalized text (ة -> ه does not touch the dual «تين»).
+ */
+export const DUAL_FOR: Readonly<Record<'pages' | 'copies', RegExp>> = Object.freeze({
+  pages: /(?:^|\s)(?:ب|و|ل)?(?:صورتين|ورقتين|صفحتين)(?=\s|$)/u,
+  copies: /(?:^|\s)(?:ب|و|ل)?نسختين(?=\s|$)/u,
+});
+/** "30" must be written in the message (digits, number words, or a listed dual for 2) — never invented */
+function numberInText(n: number, normalizedDigits: string, field?: 'pages' | 'copies'): boolean {
+  if (tokenize(normalizedDigits).some((t) => /^\d+$/.test(t) && Number(t) === n)) return true;
+  return n === 2 && field !== undefined && DUAL_FOR[field].test(normalizedDigits);
 }
+
+// scan vs photocopy: a plan may not CONTRADICT the message («اعمل سكان لهويه» is a scan, never an ID photocopy)
+const SCAN_WORDS = /سكان|سكانر|سكنر|مسح ضوئي|ممسوح|scan/u;
+const COPY_WORDS = /(?:^|\s)(?:ب|و|ل)?(?:ا|ن|ت|ي|بت|بن)?صور(?:لي|ليه|لك|و|وا|ولي|وها|وهم|ها|هم)?(?=\s|$)|تصوير|نسخ|فوتوكوبي|photocopy|(?:^|\s)copy/u;
 
 /** every key the JSON schema knows (anything else is "unknown") */
 const SCHEMA_KEYS: ReadonlySet<string> = new Set(Object.values(ALLOWED_KEYS).flat().concat(['asksDelivery']));
@@ -113,13 +134,41 @@ export function checkPlan(raw: unknown, message: string): PlanCheck {
   }
   if (!isObj(v)) return no('NOT_JSON_OBJECT');
   try { if (JSON.stringify(v).length > MAX_PLAN_CHARS) return no('TOO_LONG'); } catch { return no('BAD_JSON'); }
-  if (Object.keys(v).some((k) => k !== 'intents')) return no('EXTRA_TOP_KEY');
-  const list = v.intents;
+  let list: unknown;
+  if ('intents' in v) {
+    if (Object.keys(v).some((k) => k !== 'intents')) return no('EXTRA_TOP_KEY');
+    list = v.intents;
+  } else {
+    // v2 slots -> the same internal list (then exactly the same checks)
+    if (Object.keys(v).some((k) => !(SLOT_KEYS as readonly string[]).includes(k))) return no('EXTRA_TOP_KEY');
+    const items: unknown[] = [];
+    for (const k of SLOT_KEYS) {
+      const slot = v[k];
+      if (slot === undefined || slot === null) { if (slot === null) dropped++; continue; }
+      if (k === 'printDelivery') {
+        if (typeof slot !== 'boolean') return no('BAD_SLOT:printDelivery');
+        if (slot) items.push({ type: 'printDelivery' });
+        continue;
+      }
+      if (!Array.isArray(slot)) return no(`BAD_SLOT:${k}`);
+      for (const it of slot) {
+        if (!isObj(it)) return no('BAD_INTENT');
+        if ('type' in it) return no(`CROSS_TYPE_KEY:${k}.type`);  // the slot IS the type
+        items.push({ type: k, ...it });
+      }
+    }
+    list = items;
+  }
   if (!Array.isArray(list)) return no('BAD_INTENTS');
   if (list.length < 1) return no('NO_INTENTS');
   if (list.length > MAX_INTENTS) return no('TOO_MANY_INTENTS');
   const text = numberWordsToDigits(normalizeArabic(message));
-  const words = new Set(tokenize(text));
+  // the customer's words, also without an attached conjunction / preposition / article («ودفتر» -> «دفتر»): still
+  // only words the customer wrote — nothing is added
+  const words = new Set(tokenize(text).flatMap((w) => {
+    const m = /^(?:وال|بال|لل|فال|كال|و|ب|ل|ف|ك|ال)(.{2,})$/u.exec(w);
+    return m ? [w, m[1]] : [w];
+  }));
   const out: PlanIntent[] = [];
   for (const raw0 of list) {
     if (!isObj(raw0)) return no('BAD_INTENT');
@@ -142,8 +191,11 @@ export function checkPlan(raw: unknown, message: string): PlanCheck {
           if (it[k] === undefined) continue;
           const n = it[k];
           if (!Number.isInteger(n) || (n as number) < 1 || (n as number) > (k === 'pages' ? 5000 : 500)) return no(`BAD_NUMBER:${k}`);
-          if (!numberInText(n as number, text)) return no(`NUMBER_NOT_IN_TEXT:${k}`);
+          if (!numberInText(n as number, text, k)) return no(`NUMBER_NOT_IN_TEXT:${k}`);
         }
+        const scanSaid = SCAN_WORDS.test(text), copySaid = COPY_WORDS.test(text);
+        if ((it.service === 'idCopy' || it.service === 'copy') && scanSaid && !copySaid) return no(`CONTRADICTS_MESSAGE:${it.service as string}`);
+        if (it.service === 'scan' && copySaid && !scanSaid) return no('CONTRADICTS_MESSAGE:scan');
         if (it.color !== undefined && !inList(['color', 'bw'], it.color)) return no('BAD_ENUM:service.color');
         if (it.sides !== undefined && !inList([1, 2], it.sides)) return no('BAD_ENUM:service.sides');
         if (it.fileType !== undefined && !inList(['pdf', 'word', 'image'], it.fileType)) return no('BAD_ENUM:service.fileType');

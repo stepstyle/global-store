@@ -7,7 +7,7 @@
 // Synthetic data only. The token is read from a local file and never printed.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
-import { handleMessage, newSession, looksCompound, norm } from '../../src/services/assistant/conversation.ts';
+import { handleMessage, newSession } from '../../src/services/assistant/conversation.ts';
 import { DEFAULT_KNOWLEDGE } from '../../src/services/assistant/knowledge.ts';
 import { validateAgeRegistry } from '../../src/services/discovery/index.ts';
 import { validatePlan } from '../../src/services/assistant/understanding.ts';
@@ -43,11 +43,11 @@ async function runSet(cases, provider, label, budget) {
   for (const c of cases) {
     let session = newSession(); let reply = null; const plans = []; let skipped = false; const t0 = performance.now();
     for (const m of c.messages) {
-      let prov = provider;
-      if (provider && looksCompound(norm(m))) {
-        if (budget && budget.left() <= 0) { skipped = true; prov = null; }
-        else prov = { id: provider.id, async understand(msg, o) { const raw = await provider.understand(msg, o); plans.push(validatePlan(raw, msg)); return raw; } };
-      }
+      // the budget is checked at CALL time (compound and low-confidence routes alike), never only before routing
+      const prov = provider && { id: provider.id, async understand(msg, o) {
+        if (budget && budget.left() <= 0) { skipped = true; return null; }
+        const raw = await provider.understand(msg, o); plans.push(validatePlan(raw, msg)); return raw;
+      } };
       const r = await handleMessage(session, m, { products: PRODUCTS, knowledge: DEFAULT_KNOWLEDGE, ages: AGES, now: NOW, understanding: prov, understandingTimeoutMs: 9000 });
       session = r.session; reply = r.reply;
     }
