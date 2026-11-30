@@ -16,7 +16,9 @@ of the rules that are live, next to the other `match` blocks:
     match /publicConfig/{doc} {
       allow read: if doc == 'assistant';
       allow create, update: if doc == 'assistant' && isOwner()
-        && request.resource.data.keys().hasOnly(['hours', 'services', 'printDelivery', 'dossiers', 'faq', 'updatedAt'])
+        && request.resource.data.keys().hasOnly(['weeklyHours', 'hours', 'services', 'printDelivery', 'dossiers', 'faq', 'updatedAt'])
+        && (!('weeklyHours' in request.resource.data) || request.resource.data.weeklyHours == null
+            || (request.resource.data.weeklyHours is list && request.resource.data.weeklyHours.size() == 7))
         && (!('hours' in request.resource.data) || request.resource.data.hours == null
             || (request.resource.data.hours is string && request.resource.data.hours.size() <= 200))
         && (!('services' in request.resource.data) || request.resource.data.services is map)

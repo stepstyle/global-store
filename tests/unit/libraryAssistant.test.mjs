@@ -17,11 +17,11 @@ const byId = new Map(PRODUCTS.map((p) => [p.id, p]));
 const WA_PREFIX = 'https://wa.me/962796047637?text=';
 
 /** runs a conversation; returns every reply (and the final session) */
-async function chat(messages, { knowledge = DEFAULT_KNOWLEDGE, ages = SHIPPED_AGES, provider = null, products = PRODUCTS } = {}) {
+async function chat(messages, { knowledge = DEFAULT_KNOWLEDGE, ages = SHIPPED_AGES, provider = null, products = PRODUCTS, now } = {}) {
   let session = newSession();
   const replies = [];
   for (const m of messages) {
-    const r = await handleMessage(session, m, { products, knowledge, ages, provider });
+    const r = await handleMessage(session, m, { products, knowledge, ages, provider, now });
     session = r.session;
     replies.push(r.reply);
   }
@@ -330,12 +330,14 @@ test('15. delivery / payment / returns come from the site\'s own data (the Worke
   assert.doesNotMatch(last.text, /مجاني|فوق 20/, 'the footer\'s "free over 20 JOD" is not implemented: never claimed');
 });
 
-test('15b. hours are not invented while the owner has not registered them', async () => {
-  const { last } = await chat(['شو ساعات الدوام؟']);
+test('15b. hours are never invented: no schedule -> "not registered"; an older text-only setting is shown as text', async () => {
+  const none = mergeKnowledge({ weeklyHours: null });
+  const { last } = await chat(['شو ساعات الدوام؟'], { knowledge: none });
   assert.match(last.text, /مش مسجّلة عندي/);
   const k = mergeKnowledge({ hours: 'السبت–الخميس 9–9' });
   const r2 = await chat(['امتى بتفتحوا؟'], { knowledge: k });
   assert.match(r2.last.text, /السبت–الخميس 9–9/);
+  assert.doesNotMatch(r2.last.text, /8:00 الصبح/, 'the owner text wins over the default schedule');
 });
 
 test('15c. every suggestion in a mixed set of requests is a real in-stock product with its real price', async () => {
@@ -400,9 +402,10 @@ test('defaults = the owner\'s confirmed list (2026-12-01): 8 services available,
   assert.equal(DEFAULT_KNOWLEDGE.printDelivery, 'yes');
   assert.equal(new Set(SERVICE_IDS).size, SERVICE_IDS.length);
   assert.ok(!JSON.stringify(DEFAULT_KNOWLEDGE.services).includes('price'));
-  assert.deepEqual(missingOwnerInfo(DEFAULT_KNOWLEDGE), ['ساعات الدوام'], 'only the hours are still missing');
+  assert.deepEqual(missingOwnerInfo(DEFAULT_KNOWLEDGE), [], 'nothing missing: services + hours confirmed by the owner');
   const m = missingOwnerInfo(UNCONFIRMED);
-  assert.equal(m.length, SERVICE_IDS.length + 3);
+  assert.equal(m.length, SERVICE_IDS.length + 2, 'services, print delivery, dossiers (the hours stay confirmed)');
+  assert.equal(missingOwnerInfo(mergeKnowledge({ weeklyHours: null })).length, 1, 'no schedule -> the hours are missing');
 });
 
 test('each of the 8 confirmed services, asked alone, is answered as available', async () => {

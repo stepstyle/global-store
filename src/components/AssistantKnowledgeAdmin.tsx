@@ -8,15 +8,28 @@ import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { getFirestoreDb } from '../services/firebase';
 import { DEFAULT_KNOWLEDGE, SERVICE_IDS, mergeKnowledge, missingOwnerInfo, sanitizeKnowledgeOverride, rejectedReason, MAX_TEXT, MAX_FAQ, type Availability, type KnowledgeOverride, type ServiceId } from '../services/assistant/knowledge.ts';
 import { KNOWLEDGE_COLLECTION, KNOWLEDGE_DOC, invalidateAssistantKnowledge } from '../services/assistant/knowledgeSource.ts';
+import { DAY_NAMES_AR, formatTimeAr, hhmmToMinutes, minutesToHHMM, weekFromTimes, type WeeklyHours } from '../services/assistant/hours.ts';
+
+/** one weekday row in the form: times as "HH:MM"; a closing time earlier than (or equal to) the opening = after midnight */
+type DayRow = { closed: boolean; open: string; close: string };
+const toMin = hhmmToMinutes;
+function rowsFromWeek(w: WeeklyHours | null): DayRow[] {
+  return Array.from({ length: 7 }, (_, i) => { const d = w?.[i]; return d ? { closed: false, open: minutesToHHMM(d.open), close: minutesToHHMM(d.close) } : { closed: !!w, open: '09:00', close: '21:00' }; });
+}
+/** rows -> a validated schedule (hours.ts weekFromTimes, unit-tested); null when any open day has an invalid time */
+function weekFromRows(rows: DayRow[]): WeeklyHours | null {
+  return weekFromTimes(rows.map((r) => (r.closed ? null : { open: r.open, close: r.close })));
+}
 
 type Svc = { available: Availability; note: string };
-type Form = { hours: string; services: Record<ServiceId, Svc>; printDelivery: Availability; dossiers: { available: Availability; note: string }; faq: { q: string; a: string }[] };
+type Form = { week: DayRow[]; hours: string; services: Record<ServiceId, Svc>; printDelivery: Availability; dossiers: { available: Availability; note: string }; faq: { q: string; a: string }[] };
 
 const AV_LABEL: Record<Availability, string> = { yes: 'متوفرة', no: 'غير متوفرة', unknown: 'غير محدد (المساعد يحيل لواتساب)' };
 
 function toForm(o: KnowledgeOverride): Form {
   const k = mergeKnowledge(o);
   return {
+    week: rowsFromWeek(k.weeklyHours),
     hours: k.hours ?? '',
     services: Object.fromEntries(SERVICE_IDS.map((id) => [id, { available: k.services[id].available, note: k.services[id].note ?? '' }])) as Record<ServiceId, Svc>,
     printDelivery: k.printDelivery,
@@ -27,6 +40,7 @@ function toForm(o: KnowledgeOverride): Form {
 
 function toOverride(f: Form): KnowledgeOverride {
   return sanitizeKnowledgeOverride({
+    weeklyHours: weekFromRows(f.week),
     hours: f.hours,
     services: Object.fromEntries(SERVICE_IDS.map((id) => [id, { available: f.services[id].available, note: f.services[id].note }])),
     printDelivery: f.printDelivery,
@@ -60,7 +74,8 @@ const AssistantKnowledgeAdmin: React.FC = () => {
     const db = getFirestoreDb();
     if (!db) { setState({ kind: 'error', msg: 'الحفظ غير متاح في نسخة الاختبار.' }); return; }
     // the document is public: refuse (do not silently drop) text with a link, e-mail or phone number
-    const texts: [string, string][] = [['ساعات الدوام', form.hours], ['ملاحظة الدوسيات', form.dossiers.note],
+    if (!weekFromRows(form.week)) { setState({ kind: 'error', msg: 'لم يُحفظ: راجع ساعات الدوام (وقت غير صحيح، أو يوم يسكّر بعد منتصف الليل بعد موعد فتح اليوم التالي).' }); return; }
+    const texts: [string, string][] = [['ملاحظة الدوام', form.hours], ['ملاحظة الدوسيات', form.dossiers.note],
       ...SERVICE_IDS.flatMap((id) => [[`ملاحظة ${d.services[id].nameAr}`, form.services[id].note]] as [string, string][]),
       ...form.faq.flatMap((f, i) => [[`السؤال ${i + 1}`, f.q], [`الجواب ${i + 1}`, f.a]] as [string, string][])];
     const bad = texts.map(([label, v]) => [label, v.trim() ? rejectedReason(v) : null]).filter(([, r]) => r) as [string, string][];
@@ -96,8 +111,25 @@ const AssistantKnowledgeAdmin: React.FC = () => {
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-100 p-5 space-y-3">
-        <h3 className="font-bold text-slate-800">ساعات الدوام</h3>
-        <input value={form.hours} maxLength={MAX_TEXT} onChange={(e) => setForm((f) => ({ ...f, hours: e.target.value }))} placeholder="مثال: السبت–الخميس 9 الصبح – 10 بالليل، الجمعة مسكّر" className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" data-testid="assistant-admin-hours" />
+        <h3 className="font-bold text-slate-800">ساعات الدوام (توقيت الأردن)</h3>
+        <p className="text-xs text-slate-500">إذا كان وقت الإغلاق أصغر من وقت الفتح يعني بعد منتصف الليل (مثل الخميس لـ 01:00 فجر الجمعة).</p>
+        <div className="space-y-2" data-testid="assistant-admin-week">
+          {form.week.map((row, i) => {
+            const set = (p: Partial<DayRow>) => setForm((f) => ({ ...f, week: f.week.map((x, j) => (j === i ? { ...x, ...p } : x)) }));
+            const o = toMin(row.open), c = toMin(row.close);
+            const preview = row.closed ? 'مسكّرين' : Number.isFinite(o) && Number.isFinite(c) ? `من ${formatTimeAr(o)} لحد ${formatTimeAr(c <= o ? c + 1440 : c)}${c <= o ? ' (بعد منتصف الليل)' : ''}` : '—';
+            return (
+              <div key={i} className="grid grid-cols-[80px_auto_1fr_1fr] sm:grid-cols-[90px_auto_130px_130px_1fr] gap-2 items-center text-sm" data-testid={`assistant-admin-day-${i}`}>
+                <span className="font-semibold text-slate-700">{DAY_NAMES_AR[i]}</span>
+                <label className="flex items-center gap-1 text-slate-600"><input type="checkbox" checked={row.closed} onChange={(e) => set({ closed: e.target.checked })} /> مسكّر</label>
+                <input type="time" value={row.open} disabled={row.closed} onChange={(e) => set({ open: e.target.value })} className="rounded-xl border border-slate-200 px-2 py-1.5 disabled:bg-slate-50" aria-label={`فتح ${DAY_NAMES_AR[i]}`} />
+                <input type="time" value={row.close} disabled={row.closed} onChange={(e) => set({ close: e.target.value })} className="rounded-xl border border-slate-200 px-2 py-1.5 disabled:bg-slate-50" aria-label={`إغلاق ${DAY_NAMES_AR[i]}`} />
+                <span className="col-span-4 sm:col-span-1 text-xs text-slate-500">{preview}</span>
+              </div>
+            );
+          })}
+        </div>
+        <input value={form.hours} maxLength={MAX_TEXT} onChange={(e) => setForm((f) => ({ ...f, hours: e.target.value }))} placeholder="ملاحظة عن الدوام (اختياري)" className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm" data-testid="assistant-admin-hours" />
       </div>
 
       <div className="bg-white rounded-2xl border border-slate-100 p-5 space-y-4">

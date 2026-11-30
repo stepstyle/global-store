@@ -290,7 +290,9 @@ const ShopAssistant: React.FC = () => {
                 onChange={(e) => setInput(e.target.value)}
                 maxLength={300}
                 placeholder={L('اكتب سؤالك… مثلًا: بدي أطبع PDF ملون', 'Type your question… e.g. notebooks, print a PDF')}
-                dir="auto"
+                // empty: the site's direction (an "auto" empty field showed the Arabic placeholder in reverse order);
+                // typed text: its own direction (Arabic or English)
+                dir={input ? 'auto' : isAr ? 'rtl' : 'ltr'}
                 enterKeyHint="send"
                 className="flex-1 min-w-0 rounded-full bg-paper-100 px-4 py-3 text-[16px] sm:text-[14px] text-ink-900 placeholder:text-ink-300 !border-0"
                 aria-label={L('اكتب سؤالك', 'Your question')}

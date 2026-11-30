@@ -25,6 +25,7 @@ import type { IntentProvider } from '../discovery/provider.ts';
 import type { DiscoveryIntent, DiscoveryResult, Recipient } from '../discovery/types.ts';
 import type { ServiceId, StoreKnowledge } from './knowledge.ts';
 import { SERVICE_PRICE_ANSWER } from './knowledge.ts';
+import { ammanDay, dayLineAr, weekLinesAr, openStatus, DAY_NAMES_AR } from './hours.ts';
 import { waLink, waText } from './whatsapp.ts';
 
 // ------------------------------------------------------------------ public types
@@ -95,6 +96,8 @@ export interface AssistantContext {
   ages?: AgeRegistry;
   /** optional AI intent provider (products only); any failure falls back to the local engine */
   provider?: IntentProvider | null;
+  /** the current instant (tests); default: now. Only used for the hours / open-now answer */
+  now?: Date;
 }
 
 export const RESULT_LIMIT = 4;
@@ -134,7 +137,8 @@ const INFO_RES: [InfoKind, RegExp][] = [
   ['payment', /(?:^|\s)(?:ب|و)?(?:الدفع|دفع|ادفع|بدفع|تدفع|كليك|cliq|كاش|فيزا|زين كاش|تحويل)(?=\s|$)/u],
   ['returns', /ارجاع|ترجيع|استرجاع|استبدال|ابدل|بدل المنتج|ارجع المنتج|ارجعه|ضمان/u],
   ['address', /وين محلكم|وين المكتبه|وين مكانكم|وينكم|وين موقعكم|عنوان|موقعكم|لوكيشن|location|كيف اوصلكم|خريطه/u],
-  ['hours', /دوام|ساعات|بتفتحو|فاتحين|مفتوحين|بتسكرو|مسكرين|امتي بتفتح|اوقات العمل|بتفتح|بتسكر/u],
+  // not a bare «ساعات» / «ساعة»: the store sells clocks («ساعة مكتب»)
+  ['hours', /دوام|ساعات الدوام|ساعات العمل|ساعات دوام|بتفتحو|فاتحين|مفتوحين|مفتوحه|بتسكرو|مسكرين|امتي بتفتح|اوقات العمل|اوقات الدوام|بتفتح|بتسكر|opening hours|open now|working hours/u],
   ['contact', /رقمكم|رقم التلفون|رقم الهاتف|تلفون|واتس|اتصل|تواصل|ايميل|email/u],
   ['order', /كيف اطلب|طريقه الطلب|كيف بطلب|كيف بدي اطلب|اعمل طلب|كيف اشتري|طريقه الشرا/u],
   ['discount', /(?:^|\s)(?:ال)?(?:خصم|خصومات)(?=\s|$)/u],
@@ -334,7 +338,58 @@ function wa(k: StoreKnowledge, label: string, subject: string, details: string[]
   return { kind: 'whatsapp', label, href: waLink(k.store.whatsappIntl, waText(subject, details, footer)), primary };
 }
 
-function infoReply(kinds: InfoKind[], k: StoreKnowledge): AssistantReply {
+// ------------------------------------------------------------------ opening hours
+const DAY_WORDS: [RegExp, number][] = [
+  [/(?:^|\s)(?:ال|يوم ال|يوم )?احد(?=\s|$)/u, 0], [/(?:^|\s)(?:ال|يوم ال|يوم )?(?:اثنين|اتنين|تنين|اثنين)(?=\s|$)/u, 1], [/(?:^|\s)(?:ال|يوم ال|يوم )?(?:ثلاثا|تلاتا|ثلاثاء)(?=\s|$)/u, 2],
+  [/(?:^|\s)(?:ال|يوم ال|يوم )?(?:اربعا|اربعاء)(?=\s|$)/u, 3], [/(?:^|\s)(?:ال|يوم ال|يوم )?خميس(?=\s|$)/u, 4], [/(?:^|\s)(?:ال|يوم ال|يوم )?جمعه(?=\s|$)/u, 5],
+  [/(?:^|\s)(?:ال|يوم ال|يوم )?سبت(?=\s|$)/u, 6],
+];
+const NOW_RE = /(?:^|\s)(?:هلق|هلا|الحين|هسا|هسه|الان|now|حاليا)(?=\s|$)|مفتوحين|مفتوحه|فاتحين|بعدكم فاتحين|open now/u;
+const TODAY_RE = /(?:^|\s)اليوم(?=\s|$)|today/u;
+const TOMORROW_RE = /(?:^|\s)(?:بكره|بكرا|tomorrow)(?=\s|$)/u;
+const HOLIDAY_RE = /عيد|اعياد|رمضان|عطله|عطل|مناسبه|مناسبات|holiday/u;
+
+/**
+ * Hours answer: the asked day(s) or the whole week, + "open now" in Amman time when it can be computed reliably.
+ * No holiday hours are known: asked about a holiday, the assistant says so and sends to WhatsApp.
+ */
+function hoursLines(k: StoreKnowledge, t: string, now: Date, actions: AssistantAction[]): string[] {
+  const call = () => actions.push({ kind: 'tel', label: `اتصال ${k.store.phoneLocal}`, href: `tel:+${k.store.whatsappIntl}` });
+  const week = k.weeklyHours;
+  if (!week) {
+    if (k.hours) return [`ساعات الدوام: ${k.hours}.`];
+    call();
+    return ['ساعات الدوام مش مسجّلة عندي، فما بقدر أأكدها. اتصل أو ابعتلنا واتساب قبل ما تيجي.'];
+  }
+  const out: string[] = [];
+  const today = ammanDay(now);
+  const days = DAY_WORDS.filter(([re]) => re.test(` ${t} `)).map(([, d]) => d);
+  if (TODAY_RE.test(` ${t} `) && today !== null) days.push(today);
+  if (TOMORROW_RE.test(` ${t} `) && today !== null) days.push((today + 1) % 7);
+  const asked = [...new Set(days)];
+  const nowAsked = NOW_RE.test(` ${t} `);
+  const holiday = HOLIDAY_RE.test(t);
+  // "open now": only with a reliable Amman clock, never for a holiday question (holiday hours are not known)
+  const st = holiday ? null : openStatus(week, now);
+  const status = st && (st.open
+    ? `حسب الدوام العادي وساعة جهازك (توقيت الأردن): المكتبة مفتوحة هلّق لحد ${st.untilAr}.`
+    : `حسب الدوام العادي وساعة جهازك (توقيت الأردن): المكتبة مسكّرة هلّق${st.nextAr ? `، وبتفتح ${st.nextAr}` : ''}.`);
+  if (asked.length) {
+    for (const d of asked) out.push(week[d] ? `أكيد، ${dayLineAr(week, d)}.` : `${DAY_NAMES_AR[d]} مسكّرين.`);
+    if (nowAsked && status) out.push(status);
+  } else if (nowAsked && status && today !== null) {
+    out.push(status, `دوام اليوم: ${dayLineAr(week, today)}.`);
+  } else {
+    out.push(`ساعات الدوام (بتوقيت الأردن):\n${weekLinesAr(week).join('\n')}`);
+    if (status) out.push(status);
+  }
+  if (holiday) out.push('دوام الأعياد والمناسبات مش مسجّل عندي، فالأفضل تتأكد من المكتبة على واتساب أو بالاتصال.');
+  if (k.hours) out.push(k.hours);
+  if (holiday) call();
+  return out;
+}
+
+function infoReply(kinds: InfoKind[], k: StoreKnowledge, opts: { text?: string; now?: Date } = {}): AssistantReply {
   const lines: string[] = [];
   const actions: AssistantAction[] = [];
   const d = k.delivery;
@@ -346,10 +401,7 @@ function infoReply(kinds: InfoKind[], k: StoreKnowledge): AssistantReply {
     if (kind === 'payment') lines.push('الدفع نقدًا عند الاستلام، أو تحويل CliQ (تفاصيله بتطلع بصفحة إتمام الطلب). الطلب ما بيعتبر مدفوع إلا لما توصل الحوالة للمكتبة.');
     if (kind === 'returns') lines.push(`الإرجاع أو الاستبدال خلال ${k.returns.hours} ساعة في حال وجود عطل مصنعي فقط، بشرط يكون المنتج وتغليفه الأصلي بحالة سليمة.`);
     if (kind === 'address') { lines.push(`عنواننا: ${k.store.addressAr}.`); actions.push({ kind: 'map', label: 'افتح الموقع على الخريطة', href: k.store.mapsUrl }); }
-    if (kind === 'hours') {
-      if (k.hours) lines.push(`ساعات الدوام: ${k.hours}.`);
-      else { lines.push('ساعات الدوام مش مسجّلة عندي، فما بقدر أأكدها. اتصل أو ابعتلنا واتساب قبل ما تيجي.'); actions.push({ kind: 'tel', label: `اتصال ${k.store.phoneLocal}`, href: `tel:+${k.store.whatsappIntl}` }); }
-    }
+    if (kind === 'hours') lines.push(...hoursLines(k, opts.text ?? '', opts.now ?? new Date(), actions));
     if (kind === 'contact') { lines.push(`رقم المكتبة للاتصال والواتساب: ${k.store.phoneLocal}.`); actions.push({ kind: 'tel', label: `اتصال ${k.store.phoneLocal}`, href: `tel:+${k.store.whatsappIntl}` }); }
     if (kind === 'order') { lines.push('الطلب من الموقع: افتح المنتج ← «أضف للسلة» ← «إتمام الطلب»، وبتعبّي عنوانك وطريقة الدفع. أنا بس بساعدك تختار؛ ما بعمل طلبات ولا بغيّر سلتك.'); actions.push({ kind: 'link', label: 'تسوّق الآن', href: '/shop' }); }
     if (kind === 'discount') { lines.push(`في خصم ${Math.round(k.volumeDiscount.rate * 100)}% لما يكون بطلبك أكثر من ${k.volumeDiscount.minItemsExclusive} قطع، وبينحسب تلقائي بصفحة إتمام الطلب. والعروض الحالية بصفحة العروض.`); actions.push({ kind: 'link', label: 'العروض', href: '/shop?filter=Offers' }); }
@@ -657,7 +709,7 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
       s.service.fulfilment = 'delivery';
       return { session: s, reply: serviceReply(s.service, k, { deliveryAsked: true, priceAsked: false }) };
     }
-    return { session: s, reply: infoReply(info, k) };
+    return { session: s, reply: infoReply(info, k, { text: t, now: ctx.now }) };
   }
   const faq = matchFaq(t, k);
   if (faq) return { session: s, reply: reply({ topic: 'info', text: faq }) };

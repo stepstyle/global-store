@@ -12,6 +12,7 @@
 // Pure module (no I/O). The override is validated by sanitizeKnowledgeOverride() before it is used or saved.
 import { AMMAN_AREA_PRICES, OUTSIDE_AMMAN_SHIPPING, FAST_DELIVERY_SURCHARGE, VOLUME_DISCOUNT_MIN_ITEMS_EXCLUSIVE, VOLUME_DISCOUNT_RATE } from '../../../workers/order-worker/src/pricing-config.js';
 import { STORE_PHONE_LOCAL, STORE_PHONE_INTL } from '../../config/contact.ts';
+import { OWNER_WEEKLY_HOURS, sanitizeWeeklyHours, type WeeklyHours } from './hours.ts';
 
 export type Availability = 'yes' | 'no' | 'unknown';
 
@@ -42,7 +43,9 @@ export interface StoreKnowledge {
     whatsappIntl: string;
     since: number;
   };
-  /** owner text ("السبت–الخميس 9 الصبح – 10 بالليل"); null = not registered -> the assistant never invents hours */
+  /** opening hours per weekday (Asia/Amman), see hours.ts; null = not registered -> the assistant never invents hours */
+  weeklyHours: WeeklyHours | null;
+  /** optional owner text shown with the hours (no prices / links / phone numbers); also an older text-only setting */
   hours: string | null;
   delivery: {
     /** Amman area fees, JOD, from the order Worker's table (checkout uses the same) */
@@ -104,6 +107,8 @@ export const DEFAULT_KNOWLEDGE: StoreKnowledge = Object.freeze({
     whatsappIntl: STORE_PHONE_INTL,
     since: 2000,
   },
+  // the owner's approved opening hours (2026-12-01); the admin tab can change them (its saved value wins)
+  weeklyHours: OWNER_WEEKLY_HOURS,
   hours: null,
   delivery: {
     ammanMin: Math.min(...areaPrices),
@@ -129,6 +134,7 @@ export const MAX_FAQ = 20;
 
 /** the only shape the owner can save / the site will read */
 export interface KnowledgeOverride {
+  weeklyHours?: WeeklyHours | null;
   hours?: string | null;
   services?: Partial<Record<ServiceId, { available?: Availability; note?: string | null }>>;
   printDelivery?: Availability;
@@ -170,6 +176,8 @@ export function sanitizeKnowledgeOverride(raw: unknown): KnowledgeOverride {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   const r = raw as Record<string, unknown>;
   if ('hours' in r) out.hours = cleanText(r.hours);
+  // an invalid schedule is ignored (the confirmed default stays) instead of showing wrong hours
+  if ('weeklyHours' in r) { const w = r.weeklyHours === null ? null : sanitizeWeeklyHours(r.weeklyHours); if (w !== null || r.weeklyHours === null) out.weeklyHours = w; }
   if (r.services && typeof r.services === 'object' && !Array.isArray(r.services)) {
     const s: KnowledgeOverride['services'] = {};
     for (const id of SERVICE_IDS) {
@@ -210,6 +218,8 @@ export function mergeKnowledge(override: unknown, base: StoreKnowledge = DEFAULT
   return {
     ...base,
     hours: o.hours !== undefined ? o.hours : base.hours,
+    // the owner's saved schedule wins; an older TEXT-only hours setting (no schedule) wins too, shown as text only
+    weeklyHours: o.weeklyHours !== undefined ? o.weeklyHours : (o.hours ? null : base.weeklyHours),
     services,
     printDelivery: o.printDelivery ?? base.printDelivery,
     dossiers: { available: o.dossiers?.available ?? base.dossiers.available, note: o.dossiers?.note !== undefined ? o.dossiers.note : base.dossiers.note },
@@ -221,7 +231,7 @@ export function mergeKnowledge(override: unknown, base: StoreKnowledge = DEFAULT
 /** what still needs the owner's answer (shown in the admin tab and the report) */
 export function missingOwnerInfo(k: StoreKnowledge): string[] {
   const out: string[] = [];
-  if (!k.hours) out.push('ساعات الدوام');
+  if (!k.weeklyHours && !k.hours) out.push('ساعات الدوام');
   for (const id of SERVICE_IDS) {
     const s = k.services[id];
     if (s.available === 'unknown') out.push(`هل تتوفر خدمة: ${s.nameAr}`);
