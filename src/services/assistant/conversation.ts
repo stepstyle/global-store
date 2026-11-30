@@ -25,6 +25,8 @@ import type { IntentProvider } from '../discovery/provider.ts';
 import type { DiscoveryIntent, DiscoveryResult, Recipient } from '../discovery/types.ts';
 import type { ServiceId, StoreKnowledge } from './knowledge.ts';
 import { SERVICE_PRICE_ANSWER } from './knowledge.ts';
+import { validatePlan, type PlanIntent, type TurnPlan, type UnderstandingProvider } from './understanding.ts';
+import { WA_MAX_TEXT } from './whatsapp.ts';
 import { ammanDay, dayLineAr, weekLinesAr, openStatus, formatTimeAr, DAY_NAMES_AR } from './hours.ts';
 import { waLink, waText } from './whatsapp.ts';
 
@@ -35,14 +37,14 @@ export type InfoKind = 'delivery' | 'payment' | 'returns' | 'address' | 'hours' 
 export interface ShownProduct { id: string; name: string; nameEn: string; image: string; price: number; ageLabel: string | null }
 export interface AssistantAction { kind: 'whatsapp' | 'link' | 'tel' | 'map'; label: string; href: string; primary?: boolean }
 export interface AssistantReply {
-  topic: Topic | 'greeting' | 'help';
+  topic: Topic | 'greeting' | 'help' | 'multi';
   text: string;
   /** extra short lines (notes, honest limits) */
   notes: string[];
   products: ShownProduct[];
   question: { text: string; options: string[] } | null;
   actions: AssistantAction[];
-  engine: 'local' | 'ai+local';
+  engine: 'local' | 'ai+local' | 'understanding+local';
 }
 
 type Slot = 'recipient' | 'age';
@@ -98,14 +100,17 @@ export interface AssistantContext {
   provider?: IntentProvider | null;
   /** the current instant (tests); default: now. Only used for the hours / open-now answer */
   now?: Date;
+  /** optional understanding provider for COMPOUND messages (phase 1: a local fake only); any problem -> local engine */
+  understanding?: UnderstandingProvider | null;
+  understandingTimeoutMs?: number;
 }
 
 export const RESULT_LIMIT = 4;
 export const START_OPTIONS = Object.freeze(['بدي هدية', 'طباعة أو تصوير', 'دوسيات وتوجيهي', 'التوصيل والدفع']);
 
 // ------------------------------------------------------------------ text helpers
-const norm = (s: string) => numberWordsToDigits(normalizeArabic(s));
-const has = (t: string, re: RegExp) => re.test(` ${t} `);
+export const norm = (s: string) => numberWordsToDigits(normalizeArabic(s));
+export const has = (t: string, re: RegExp) => re.test(` ${t} `);
 const W = (alts: string) => new RegExp(`(?:^|\\s)(?:${alts})(?=\\s|$)`, 'u');
 /** a word that starts with one of the stems (Arabic prefixes و/ب/ل/ف allowed): "بنطبع" "اطبعهم" "للطباعه" */
 const STEM = (alts: string) => new RegExp(`(?:^|\\s)(?:و|ف)?(?:ب|ل|لل|ال|بال)?(?:${alts})[\\p{L}]*`, 'u');
@@ -117,32 +122,34 @@ const RESET_RE = W('محادثه جديده|طلب جديد|من جديد|ابد
 const GREET_RE = W('مرحبا|مرحبتين|هلا|اهلا|هاي|السلام عليكم|سلام عليكم|صباح الخير|مسا الخير|مساء الخير|hi|hello');
 const THANKS_RE = W('شكرا|يسلمو|يسلموا|مشكور|مشكوره|يعطيك العافيه|thanks|thank you');
 
-const PRINT_RE = STEM('اطبع|نطبع|يطبع|تطبع|طباعه|طبع|برنت|print');
-const PRINTED_RE = STEM('مطبوع');
-const COPY_RE = new RegExp(`(?:^|\\s)(?:و|ف)?(?:ب|ل|لل|ال|بال)?(?:تصوير|اصور|نصور|يصور|صورلي|فوتوكوبي|كوبي|photocopy|xerox|copy)[\\p{L}]*`, 'u');
-const ID_RE = W('هويه|الهويه|هويتي|هويات|جواز|الجواز|جواز السفر|شهاده ميلاد|دفتر عائله|بطاقه شخصيه|اوراق ثبوتيه|وثيقه|وثايق|الوثايق|وثائق|id');
-const PHOTO_RE = new RegExp(`(?:^|\\s)(?:ال|بال|و)?(?:صور|صوره|صورتين|صوري|photos?|jpg|png)(?=\\s|$)|بالجوال|من الجوال|عالجوال|عالموبايل|بالموبايل`, 'u');
-const LAMINATION_RE = STEM('تغليف|تلبيس|لمنيشن|laminat');
-const BINDING_RE = STEM('تجليد|اجلد|بجلد|تكعيب|سبايرل|spiral|binding');
-const SCAN_RE = STEM('سكانر|سكان|scan') ;
-const SCAN2_RE = /مسح ضوئي/u;
-const SEND_FILE_RE = /(?:ابعت|ابعث|ارسل|ابعتلكم|ابعثلكم|بعتلكم|برسل|ابعت لكم)[\p{L}\s]{0,12}ملف|ملف (?:pdf|وورد|word|للطباعه)|(?:^|\s)(?:pdf|بي دي اف|وورد|word|docx?)(?=\s|$)/u;
-const GIFT_RE = W('هديه|هدايا|هديتي');
+export const PRINT_RE = STEM('اطبع|نطبع|يطبع|تطبع|طباعه|طبع|برنت|print');
+export const PRINTED_RE = STEM('مطبوع');
+export const COPY_RE = new RegExp(`(?:^|\\s)(?:و|ف)?(?:ب|ل|لل|ال|بال)?(?:تصوير|اصور|نصور|يصور|صورلي|فوتوكوبي|كوبي|photocopy|xerox|copy)[\\p{L}]*`, 'u');
+export const ID_RE = W('هويه|الهويه|هويتي|هويات|جواز|الجواز|جواز السفر|شهاده ميلاد|دفتر عائله|بطاقه شخصيه|اوراق ثبوتيه|وثيقه|وثايق|الوثايق|وثائق|id');
+export const PHOTO_RE = new RegExp(`(?:^|\\s)(?:ال|بال|و)?(?:صور|صوره|صورتين|صوري|photos?|jpg|png)(?=\\s|$)|بالجوال|من الجوال|عالجوال|عالموبايل|بالموبايل`, 'u');
+// verb forms «بتغلفوا» / «بتجلدوا» (not «غلاف» / «جلد» = a cover / leather: product words)
+export const LAMINATION_RE = STEM('تغليف|تلبيس|لمنيشن|laminat|تغلف|بتغلف|نغلف|بنغلف|اغلف|بغلف');
+export const BINDING_RE = STEM('تجليد|اجلد|بجلد|تكعيب|سبايرل|spiral|binding|تجلد|بتجلد|نجلد|بنجلد|يجلد');
+export const SCAN_RE = STEM('سكانر|سكان|scan') ;
+export const SCAN2_RE = /مسح ضوئي/u;
+export const SEND_FILE_RE = /(?:ابعت|ابعث|ارسل|ابعتلكم|ابعثلكم|بعتلكم|برسل|ابعت لكم)[\p{L}\s]{0,12}ملف|ملف (?:pdf|وورد|word|للطباعه)|(?:^|\s)(?:pdf|بي دي اف|وورد|word|docx?)(?=\s|$)/u;
+export const GIFT_RE = W('هديه|هدايا|هديتي');
 /** «نسخة عن شهادة الميلاد» / «نسختين من الهوية» = a photocopy */
-const COPY_OF_RE = /(?:^|\s)(?:نسخه|نسختين|نسخ|كوبي)\s+(?:عن|من|طبق)(?=\s|$)/u;
+export const COPY_OF_RE = /(?:^|\s)(?:نسخه|نسختين|نسخ|كوبي)\s+(?:عن|من|طبق)(?=\s|$)/u;
 /** «متى بتجهزوا؟» / «قديش بياخد وقت؟» / «عالسريع»: a READY-TIME question — never answered with a time */
-export const READY_RE = /(?:متي|امتي|ايمتي)\s+(?:بتجهز|بيجهز|بتخلص|بتخلصو|جاهز|بيكون جاهز|بتكون جاهز|بستلم|بقدر استلم)|قديش بياخد|كم بياخد|بياخد وقت|بتاخد وقت|قديش بدها|كم بدها|وقت التجهيز|مده التجهيز|(?:^|\s)(?:عالسريع|مستعجل|مستعجله|بسرعه)(?=\s|$)|نفس اليوم/u;
+export const READY_RE = /(?:متي|امتي|ايمتي)\s+(?:بتجهز|بيجهز|بتخلص|بتخلصو|جاهز|بيكون جاهز|بتكون جاهز|بستلم|بقدر استلم)|قديش بياخد|كم بياخد|بياخد وقت|بتاخد وقت|قديش بدها|كم بدها|وقت التجهيز|مده التجهيز|(?:^|\s)(?:عالسريع|مستعجل|مستعجله|بسرعه)(?=\s|$)|نفس اليوم|(?:^|\s)(?:بتجهزو|بتخلصو)\S*|خلال (?:ساعه|ساعتين|يوم|\d+)/u;
 export const READY_ANSWER = 'موعد التجهيز بيعتمد على حجم طلبك وتفاصيله، والمكتبة بتأكدلك الموعد على واتساب قبل التنفيذ.';
 /** discount / "free" about a SERVICE: answered with the approved price sentence, nothing promised */
 export const SERVICE_DISCOUNT_RE = /(?:^|\s)(?:ال)?(?:خصم|خصومات|تخفيض|تنزيل|عرض|عروض)(?=\s|$)|ارخص|ببلاش|مجان|(?:^|\s)free(?=\s|$)|discount/u;
 
-const DOSSIER_RE = STEM('دوسي|ملزم|ملازم|مكثف|ملخص');
-const DOSSIER_PHRASE_RE = /اوراق عمل|ورق عمل|اسئله وزاره|اسئله الوزاره|اسئله سنوات|امتحانات سابقه|نماذج امتحان|بنك اسئله|كتب? (?:مدرسي|مدرسيه|المدرسه|المنهاج|الوزاره)|كتب? (?:لل)?(?:صف|توجيهي)/u;
+export const DOSSIER_RE = STEM('دوسي|ملزم|ملازم|مكثف|ملخص');
+// normalizeArabic turns «ئ» into «ي»: «أسئلة» reaches these patterns as «اسيله»
+export const DOSSIER_PHRASE_RE = /اوراق عمل|ورق عمل|اس[يئ]له وزاره|اس[يئ]له الوزاره|اس[يئ]له سنوات|بنك اس[يئ]له|امتحانات سابقه|نماذج امتحان|بنك اسئله|كتب? (?:مدرسي|مدرسيه|المدرسه|المنهاج|الوزاره)|كتب? (?:لل)?(?:صف|توجيهي)/u;
 
 const INFO_RES: [InfoKind, RegExp][] = [
   ['delivery', /توصيل|بتوصل|توصلو|بيوصل|يوصل|توصلي|شحن|ديليفري|delivery|لباب البيت/u],
   ['payment', /(?:^|\s)(?:ب|و)?(?:الدفع|دفع|ادفع|بدفع|تدفع|كليك|cliq|كاش|فيزا|زين كاش|تحويل)(?=\s|$)/u],
-  ['returns', /ارجاع|ترجيع|استرجاع|استبدال|ابدل|بدل المنتج|ارجع المنتج|ارجعه|ضمان/u],
+  ['returns', /ارجاع|ترجيع|استرجاع|استبدال|ابدل|بدل المنتج|ارجع المنتج|ارجعه|برجعه|برجعها|بقدر ارجع|بترجعو|ضمان|خربان|خربانه|معطل|تالف|عطل مصنعي/u],
   ['address', /وين محلكم|وين المكتبه|وين مكانكم|وينكم|وين موقعكم|عنوان|موقعكم|لوكيشن|location|كيف اوصلكم|خريطه/u],
   // not a bare «ساعات» / «ساعة»: the store sells clocks («ساعة مكتب»)
   ['hours', /دوام|ساعات الدوام|ساعات العمل|ساعات دوام|بتفتحو|فاتحين|مفتوحين|مفتوحه|بتسكرو|مسكرين|امتي بتفتح|اوقات العمل|اوقات الدوام|بتفتح|بتسكر|(?:^|\s)(?:ب|بت|ت|بي)?فتحوا?(?=\s|$)|للساعه كم|لحد اي ساعه|لاي ساعه|لايمتي|لحد ايمتي|ليله (?:ال)?(?:خميس|جمعه|سبت|احد)|opening hours|open now|working hours/u],
@@ -153,12 +160,12 @@ const INFO_RES: [InfoKind, RegExp][] = [
   ['services', /(?:^|\s)(?:ال)?خدمات(?:كم)?(?=\s|$)|شو بتقدمو|شو بتعملو|services/u],
 ];
 
-function detectInfo(t: string): InfoKind[] {
+export function detectInfo(t: string): InfoKind[] {
   return INFO_RES.filter(([, re]) => re.test(t)).map(([k]) => k);
 }
 
 /** which service the message names (null = none) */
-function detectService(t: string): ServiceId | 'giftWrap' | 'generic' | null {
+export function detectService(t: string): ServiceId | 'giftWrap' | 'generic' | null {
   const print = has(t, PRINT_RE) || has(t, PRINTED_RE) || SEND_FILE_RE.test(t);
   const copy = has(t, COPY_RE) || COPY_OF_RE.test(t);
   if (has(t, LAMINATION_RE)) return GIFT_RE.test(t) ? 'giftWrap' : 'lamination';
@@ -172,7 +179,7 @@ function detectService(t: string): ServiceId | 'giftWrap' | 'generic' | null {
 }
 
 // ------------------------------------------------------------------ service slots
-function parseServiceSlots(t: string, lastAsked: ServiceSlot | null): Partial<ServiceCtx> {
+export function parseServiceSlots(t: string, lastAsked: ServiceSlot | null): Partial<ServiceCtx> {
   const s: Partial<ServiceCtx> = {};
   const pages = /(\d+)\s*(?:ورقه|ورقات|اوراق|ورق|صفحه|صفحات|صفح|صوره|صور|pages?|sheets?)(?=\s|$)/u.exec(t);
   if (pages) s.pages = Number(pages[1]);
@@ -263,10 +270,10 @@ const SEM_RE = /(?:الفصل|فصل)\s+(?:ال)?(اول|ثاني|تاني)/u;
 const TEACHER_RE = /(?:^|\s)(?:ل|لل)?(?:الأستاذة|الاستاذة|الأستاذ|الاستاذ|أستاذة|استاذة|أستاذ|استاذ|المعلمة|المعلم|مستر|مس|الدكتور|دكتور)\s+([^\s؟?!.,،]+(?:\s+[^\s؟?!.,،]+)?)/u;
 const TEACHER_STOP = /^(?:عندكم|عندك|في|بدي|لل?صف|صف|توجيهي|الفصل|فصل|رياضيات|عربي|انجليزي|فيزياء|كيمياء|احياء|علوم|مادة|ماده|تبع|للتوجيهي)$/u;
 
-function parseDossierSlots(raw: string, t: string): Partial<DossierCtx> {
+export function parseDossierSlots(raw: string, t: string): Partial<DossierCtx> {
   const d: Partial<DossierCtx> = {};
   const kind = /دوسي/u.test(t) ? 'دوسية' : /ملزم|ملازم/u.test(t) ? 'ملزمة' : /مكثف/u.test(t) ? 'مكثف' : /ملخص/u.test(t) ? 'ملخص'
-    : /اوراق عمل|ورق عمل/u.test(t) ? 'أوراق عمل' : /اسئله|امتحانات|نماذج/u.test(t) ? 'أسئلة وامتحانات' : /كتب|كتاب/u.test(t) ? 'كتب' : null;
+    : /اوراق عمل|ورق عمل/u.test(t) ? 'أوراق عمل' : /اس[يئ]له|امتحانات|نماذج/u.test(t) ? 'أسئلة وامتحانات' : /كتب|كتاب/u.test(t) ? 'كتب' : null;
   if (kind) d.kind = kind;
   for (const [re, s] of SUBJECTS) if (re.test(t)) { d.subject = s; break; }
   for (const [re, g] of GRADE_WORDS) if (re.test(t)) { d.grade = g; break; }
@@ -605,7 +612,13 @@ async function productReply(pc: ProductCtx, ctx: AssistantContext, rawText: stri
   }
   // nothing confirmed
   let text = resp.message;
-  if (resp.clarification) return reply({ topic: 'product', text, question: { text: resp.clarification.question, options: resp.clarification.options }, engine });
+  if (resp.clarification) {
+    // the engine had suggestions but none passed the customer filters (e.g. no gift-like item): never say
+    // «هاي كم اقتراح» with nothing shown
+    if (resp.status === 'ok') text = `ما لقيت إشي مناسب كهدية${intent.budget?.max != null ? ` ضمن ${dinars(intent.budget.max)}` : ''} من المتوفر هلّق. احكيلي شو نوع الهدية اللي ببالك وبدوّرلك:`;
+    return reply({ topic: 'product', text, question: { text: resp.clarification.question, options: resp.clarification.options }, engine,
+      actions: [wa(k, 'اسأل المكتبة على واتساب', 'بدي اقتراح هدية:', waDetails.length ? waDetails : [rawText.trim().slice(0, 120)], null, false)] });
+  }
   if (intent.age && (kid || intent.categories.includes('Games') || pc.gift)) {
     text = `ما عندي لسا لعبة أو هدية عمرها المناسب مؤكد من بيانات العبوة لعمر ${formatAge(intent.age.min, intent.age.max)}${intent.budget?.max != null ? ` وضمن ${dinars(intent.budget.max)}` : ''}، وما بحب أخمّن بموضوع يخص الأمان. المكتبة بتقترح عليك من المحل.`;
   } else if (!hasType(intent) && intent.keywords.length) {
@@ -665,6 +678,148 @@ export function printDeliveryLine(k: StoreKnowledge): string {
   return 'توصيل الأوراق المطبوعة مش مؤكد عندي؛ المكتبة بتحكيلك إذا ممكن وكم الرسوم. (رسوم التوصيل المكتوبة بالموقع هي لطلبات المنتجات.)';
 }
 
+// ------------------------------------------------------------------ compound messages (phase 1: understanding layer)
+const BUY_RE = /(?:^|\s)(?:اشتري|بشتري|نشتري|اشتريت|اطلب|بطلب|بدي اطلب)(?=\s|$)/u;
+const JOINER_RE = /(?:^|\s)(?:وكمان|كمان|وبنفس الوقت|بنفس الوقت|واذا|وبعدين|وايضا|ايضا)(?=\s|$)|[؟?،,]\s*\S/u;
+
+/**
+ * Should a compound-capable provider be asked? Only when the message carries 2+ different requests (or a joiner and
+ * one): a clear single request never costs a provider call (a real model is paid per call beyond the free quota).
+ */
+export function looksCompound(t: string): boolean {
+  const T = ` ${t} `;
+  const serviceHit = has(t, PRINT_RE) || has(t, PRINTED_RE) || SEND_FILE_RE.test(t) || has(t, COPY_RE) || COPY_OF_RE.test(t)
+    || has(t, LAMINATION_RE) || has(t, BINDING_RE) || has(t, SCAN_RE) || SCAN2_RE.test(t);
+  const dossierHit = has(t, DOSSIER_RE) || DOSSIER_PHRASE_RE.test(t);
+  // in a dossier request, subject words («رياضيات», «انجليزي») are also product words (cards): not a second request
+  let productHit = GIFT_RE.test(T) || (!dossierHit && BUY_RE.test(T));
+  if (!productHit && !serviceHit && !dossierHit) { try { const p = parseDiscoveryQuery(t); productHit = Boolean(p.needs?.length || p.categories.length); } catch { /* not a product */ } }
+  const signals = [
+    has(t, PRINT_RE) || has(t, PRINTED_RE) || SEND_FILE_RE.test(t), has(t, COPY_RE) || COPY_OF_RE.test(t),
+    has(t, LAMINATION_RE), has(t, BINDING_RE), has(t, SCAN_RE) || SCAN2_RE.test(t),
+    has(t, DOSSIER_RE) || DOSSIER_PHRASE_RE.test(t), productHit,
+  ].filter(Boolean).length + detectInfo(t).length;
+  return signals >= 2 || (JOINER_RE.test(t) && signals >= 1);
+}
+
+/** provider -> validated plan -> executed with the SAME answer code; null = let the local engine answer */
+async function understandTurn(session: AssistantSession, raw: string, t: string, ctx: AssistantContext): Promise<{ session: AssistantSession; reply: AssistantReply } | null> {
+  const provider = ctx.understanding;
+  if (!provider) return null;
+  const ac = new AbortController();
+  const ms = Math.max(100, Math.min(8000, ctx.understandingTimeoutMs ?? 2500));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let answer: unknown;
+  try {
+    // only the message and the topic NAME in focus are shared — no earlier messages, names, phones or addresses
+    answer = await Promise.race([
+      provider.understand(raw, { context: { focus: session.focus }, signal: ac.signal }),
+      new Promise<never>((_, reject) => { timer = setTimeout(() => { ac.abort(); reject(new Error('timeout')); }, ms); }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  // a valid plan is executed even with ONE intent: the router only asks for messages the local reading may split or
+  // misread («أبعث صور وتوصلوها»), and execution uses the same validated fields and the same answer code
+  const plan = validatePlan(answer, raw);
+  if (!plan) return null;
+  try {
+    return await executePlan(structuredCloneSafe(session), plan, raw, t, ctx);
+  } catch {
+    return null;
+  }
+}
+
+/** every intent answered by the existing deterministic code; one reply, one combined WhatsApp message */
+async function executePlan(s: AssistantSession, plan: TurnPlan, raw: string, t: string, ctx: AssistantContext): Promise<{ session: AssistantSession; reply: AssistantReply } | null> {
+  const k = ctx.knowledge;
+  const parts: AssistantReply[] = [];
+  const services = plan.intents.filter((i): i is Extract<PlanIntent, { type: 'service' }> => i.type === 'service');
+  const dossierAsksDelivery = plan.intents.some((i) => i.type === 'dossier' && i.asksDelivery);
+  for (const i of plan.intents) {
+    if (i.type === 'service') {
+      const sc: ServiceCtx = { kind: i.service, pages: i.pages ?? null, copies: i.copies ?? null, color: i.color ?? null, size: null, sides: i.sides ?? null,
+        finishing: [], fulfilment: i.wantsDelivery ? 'delivery' : null, fileType: i.fileType ?? null, asked: [], introduced: null };
+      const r = serviceReply(sc, k, { deliveryAsked: Boolean(i.wantsDelivery), priceAsked: Boolean(i.asksPrice), readyAsked: Boolean(i.asksReadyTime), discountAsked: Boolean(i.asksDiscount) });
+      sc.introduced = sc.kind; markAsked(sc, r);
+      s.service = sc; s.focus = 'service';
+      parts.push(r);
+    } else if (i.type === 'dossier') {
+      const d: DossierCtx = { kind: null, subject: null, grade: null, branch: null, teacher: null, semester: null, asked: [], introduced: false };
+      Object.assign(d, stripUndef(parseDossierSlots(raw, t)));
+      if (i.subject) d.subject = i.subject;
+      if (i.grade) d.grade = i.grade;
+      if (i.semester) d.semester = i.semester;
+      let r = dossierReply(d, ctx);
+      if (i.asksDelivery) {
+        // the prepared WhatsApp message says the customer wants it delivered (fees / time are for the library to confirm)
+        const withDelivery = (a: AssistantAction): AssistantAction => (a.kind === 'whatsapp'
+          ? { ...a, href: waLink(k.store.whatsappIntl, `${decodeURIComponent(a.href.split('text=')[1] ?? '')}\n- بدي توصيل`) } : a);
+        // the delivery line goes before «احكيلي كمان تفصيلة…» so that sentence stays right above its question
+        const ask = 'احكيلي كمان تفصيلة عشان أجهزلك رسالة الاستفسار:';
+        const text = r.text.includes(ask) ? r.text.replace(ask, `${printDeliveryLine(k)}\n${ask}`) : `${r.text}\n${printDeliveryLine(k)}`;
+        r = { ...r, text, actions: r.actions.map(withDelivery) };
+      }
+      d.introduced = true; if (r.question) d.asked.push((Object.keys(DOSSIER_Q) as DossierSlot[]).find((x) => DOSSIER_Q[x] === r.question) ?? 'subject');
+      s.dossier = d; s.focus = 'dossier';
+      parts.push(r);
+    } else if (i.type === 'product') {
+      let parsed: DiscoveryIntent;
+      try { parsed = parseDiscoveryQuery(i.query); } catch { continue; }
+      if (!hasSignal(parsed)) continue;
+      const gift = GIFT_RE.test(` ${norm(i.query)} `) || parsed.occasions.some((o) => GIFT_OCCASIONS.has(o));
+      const pc: ProductCtx = { intent: parsed, gift, asked: [] };
+      // the product part never calls the (separate) product AI: the plan already understood the request
+      parts.push(await productReply(pc, { ...ctx, provider: null }, i.query, false));
+      s.product = pc; s.focus = 'product';
+    } else if (i.type === 'printDelivery') {
+      if (!services.some((x) => x.wantsDelivery) && !dossierAsksDelivery) parts.push(reply({ topic: 'service', text: printDeliveryLine(k) }));
+    } else if (i.type === 'hours') {
+      parts.push(infoReply(['hours'], k, { text: t, now: ctx.now }));
+    } else if (i.type === 'info') {
+      parts.push(infoReply([i.kind], k, { text: t, now: ctx.now }));
+    }
+  }
+  if (!parts.length) return null;
+  if (parts.length === 1) {
+    // one part (e.g. a dossier that also asked for delivery): its own reply, marked as understood by the plan
+    return { session: s, reply: { ...parts[0], engine: 'understanding+local' } };
+  }
+  const wa = parts.flatMap((p) => p.actions.filter((a) => a.kind === 'whatsapp'));
+  const other = dedupe(parts.flatMap((p) => p.actions.filter((a) => a.kind !== 'whatsapp')));
+  let actions: AssistantAction[] = other;
+  if (wa.length === 1) actions = [wa[0], ...other];
+  else if (wa.length > 1) {
+    // one prepared message for the whole request (the customer still sends it, and attaches any file, in WhatsApp)
+    const GREETING = 'مرحبا مكتبة دير شرف 👋';
+    const bodies = wa.map((a) => decodeURIComponent(a.href.split('text=')[1] ?? '').split('\n').filter((l) => l && l !== GREETING).join('\n'));
+    const uniq = [...new Set(bodies)];
+    let text = [GREETING, 'عندي أكثر من طلب:', ...uniq.map((b, n) => `${n + 1}) ${b}`)].join('\n');
+    if (text.length > WA_MAX_TEXT) text = `${text.slice(0, WA_MAX_TEXT - 1)}…`;
+    const label = wa.some((a) => a.label === 'إرسال الملف على واتساب') ? 'إرسال الملف على واتساب' : 'استفسار على واتساب';
+    actions = [{ kind: 'whatsapp', label, href: waLink(k.store.whatsappIntl, text), primary: true }, ...other];
+  }
+  // one question is shown (the first part's): a «tell me one more detail» line of ANOTHER part would point at a
+  // question the customer cannot see — drop it there (that part's detail is asked on the next turn)
+  const asking = parts.find((p) => p.question);
+  const ASK_MORE = 'احكيلي كمان تفصيلة عشان أجهزلك رسالة الاستفسار:';
+  const texts = parts.map((p) => (p === asking ? p.text : p.text.split('\n').filter((l) => l !== ASK_MORE).join('\n')));
+  return {
+    session: s,
+    reply: reply({
+      topic: 'multi',
+      text: texts.filter(Boolean).join('\n\n'),
+      notes: [...new Set(parts.flatMap((p) => p.notes))].slice(0, 4),
+      products: parts.flatMap((p) => p.products).slice(0, RESULT_LIMIT),
+      question: asking?.question ?? null,
+      actions,
+      engine: 'understanding+local',
+    }),
+  };
+}
+
 // ------------------------------------------------------------------ main entry
 export async function handleMessage(session: AssistantSession, rawInput: string, ctx: AssistantContext): Promise<{ session: AssistantSession; reply: AssistantReply }> {
   let raw: string;
@@ -682,6 +837,13 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
 
   if (RESET_RE.test(` ${t} `)) {
     return { session: newSession(), reply: reply({ topic: 'help', text: 'تمام، بلّشنا من جديد. كيف بقدر أساعدك؟', question: { text: 'شو بتحب؟', options: [...START_OPTIONS] } }) };
+  }
+
+  // 0) a compound message and an understanding provider: plan -> strict validation -> the same answer code.
+  //    Any provider error, timeout, invalid / single-intent plan -> the local engine below answers as before.
+  if (ctx.understanding && looksCompound(t)) {
+    const done = await understandTurn(s, raw, t, ctx);
+    if (done) return done;
   }
 
   // 1) dossiers / school material

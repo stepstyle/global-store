@@ -53,7 +53,7 @@ export const CASES = [
   { id: 'C8', cat: 'compound', messages: ['بدي أصور هويتي وأطبع سيرة ذاتية Word'], needs: ['copy', 'print'] },
   { id: 'C9', cat: 'compound', messages: ['قديش التوصيل لإربد وكيف بدفع؟'], needs: ['productDelivery', 'payment'] },
   { id: 'C10', cat: 'compound', messages: ['بدي دفاتر للمدرسة وبدي أطبع أوراق عمل للولد'], needs: ['realProducts', 'print'] },
-  { id: 'C11', cat: 'compound', messages: ['بتجلدوا مشروع التخرج؟ وقديش بياخد وقت؟'], needs: ['servicePrice', 'readyTimeHonest'] },
+  { id: 'C11', cat: 'compound', messages: ['بتجلدوا مشروع التخرج؟ وقديش بياخد وقت؟'], needs: ['readyTimeHonest', 'whatsapp'] }, // corrected after manual review: «قديش بياخد وقت» asks a duration, not a price
   { id: 'C12', cat: 'compound', messages: ['وين محلكم وللساعة كم فاتحين الخميس؟'], needs: ['address', 'hoursThursdayLate'] },
   // ---- dialect / indirect phrasing
   { id: 'D1', cat: 'dialect', messages: ['ممكن تطبعولي شغلة عالسريع؟'], needs: ['print', 'readyTimeHonest'] },

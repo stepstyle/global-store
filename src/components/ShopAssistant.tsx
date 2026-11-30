@@ -14,7 +14,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom';
 import { Sparkles, X, Send, ArrowUpLeft, Loader2, MessageCircle, RotateCcw, Phone, MapPin, ShoppingBag } from 'lucide-react';
 import { useCart } from '../App';
-import { BACKEND_ENABLED } from '../config/deployEnv';
+import { BACKEND_ENABLED, IS_LIVE } from '../config/deployEnv';
+import type { UnderstandingProvider } from '../services/assistant/understanding.ts';
 import { createRemoteIntentProvider } from '../services/discovery/index.ts';
 import { PRODUCT_AGES } from '../services/productAges';
 import { handleMessage, newSession, START_OPTIONS } from '../services/assistant/conversation.ts';
@@ -27,6 +28,14 @@ type Turn = { id: number; role: 'user' | 'assistant'; text: string; reply?: Assi
 const AI_URL = BACKEND_ENABLED ? String(import.meta.env.VITE_AI_INTENT_URL || '').trim() : '';
 let provider: ReturnType<typeof createRemoteIntentProvider> | null = null;
 try { provider = AI_URL ? createRemoteIntentProvider({ endpoint: AI_URL }) : null; } catch { provider = null; }
+
+// Phase 1 understanding layer: the FAKE provider (no network, no model), and ONLY in a local / test build that asks for
+// it explicitly (VITE_ASSISTANT_UNDERSTANDING=fake). Never in production. Without it the assistant behaves as before.
+const UNDERSTANDING_FAKE = !IS_LIVE && import.meta.env.VITE_ASSISTANT_UNDERSTANDING === 'fake';
+let understanding: UnderstandingProvider | null = null;
+if (UNDERSTANDING_FAKE) {
+  void import('../services/assistant/understandingFake.ts').then((m) => { understanding = m.createFakeUnderstandingProvider('ok'); }).catch(() => { understanding = null; });
+}
 
 // pages where a floating button would cover the page's own primary actions (checkout, cart, login, dashboard, the
 // customer's orders / tracking, the contact page — which has its own channels)
@@ -152,7 +161,7 @@ const ShopAssistant: React.FC = () => {
     setTurns((t) => [...t, { id: ++seq.current, role: 'user', text: q }]);
     setBusy(true);
     try {
-      const { session: next, reply } = await handleMessage(session.current, q, { products: list, knowledge, ages: PRODUCT_AGES, provider });
+      const { session: next, reply } = await handleMessage(session.current, q, { products: list, knowledge, ages: PRODUCT_AGES, provider, understanding });
       session.current = next;
       setTurns((t) => [...t, { id: ++seq.current, role: 'assistant', text: reply.text, reply }]);
     } catch {

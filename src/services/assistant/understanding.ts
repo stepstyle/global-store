@@ -1,0 +1,160 @@
+// Understanding layer (phase 1): a provider — a FAKE one locally; a real model only after a separate approval — turns ONE
+// customer message into a PLAN: up to 3 intents from a CLOSED list. It never writes the answer.
+//
+//   message ──provider──► raw JSON ──validatePlan()──► TurnPlan | null ──executePlan() (conversation.ts)──► reply
+//                                                       └─ null (anything invalid) ──► the local engine answers as before
+//
+// The plan has NO field for a price, stock, age, time / date, availability or free text for the customer: a provider
+// cannot "say" any of those. Every number must be written in the customer's own message; every value comes from a
+// closed list; a product query may only use words of the message. One invalid field rejects the WHOLE plan.
+// Pure module (no I/O, no imports from the engine).
+import { normalizeArabic, numberWordsToDigits, tokenize } from '../discovery/arabicText.ts';
+
+export const PLAN_SERVICES = ['print', 'copy', 'idCopy', 'photoPrint', 'lamination', 'binding', 'scan'] as const;
+export const PLAN_INFO = ['delivery', 'payment', 'returns', 'address', 'contact', 'order', 'discount', 'privacy', 'services'] as const;
+export const PLAN_SUBJECTS = ['رياضيات', 'لغة عربية', 'لغة إنجليزية', 'فيزياء', 'كيمياء', 'أحياء', 'علوم الأرض', 'علوم', 'تاريخ', 'جغرافيا',
+  'تربية إسلامية', 'حاسوب', 'ثقافة مالية', 'لغة فرنسية', 'اجتماعيات', 'تربية وطنية'] as const;
+export const PLAN_GRADES = ['توجيهي', 'الصف الحادي عشر', 'الصف العاشر', 'الصف التاسع', 'الصف الثامن', 'الصف السابع',
+  ...Array.from({ length: 6 }, (_, i) => `الصف ${i + 1}`)] as const;
+export const PLAN_SEMESTERS = ['الفصل الأول', 'الفصل الثاني'] as const;
+export const PLAN_HOURS_WHEN = ['week', 'day', 'now', 'today', 'tomorrow', 'night_of', 'after_midnight'] as const;
+export const MAX_INTENTS = 3;
+export const MAX_PLAN_CHARS = 2000;
+
+export type PlanService = typeof PLAN_SERVICES[number];
+export type PlanIntent =
+  | { type: 'service'; service: PlanService; pages?: number; copies?: number; color?: 'color' | 'bw'; sides?: 1 | 2; fileType?: 'pdf' | 'word' | 'image';
+      wantsDelivery?: boolean; asksPrice?: boolean; asksReadyTime?: boolean; asksDiscount?: boolean }
+  | { type: 'dossier'; subject?: string; grade?: string; semester?: string; asksPrice?: boolean; asksDelivery?: boolean }
+  | { type: 'product'; query: string }
+  | { type: 'printDelivery' }
+  | { type: 'hours'; when: typeof PLAN_HOURS_WHEN[number]; day?: number }
+  | { type: 'info'; kind: typeof PLAN_INFO[number] };
+export interface TurnPlan { intents: PlanIntent[] }
+
+/** Provider contract: understand ONE message (+ a short context of topic names only — no personal data). */
+export interface UnderstandingProvider {
+  id: string;
+  understand(message: string, opts: { context: { focus: string | null }; signal: AbortSignal }): Promise<unknown>;
+}
+
+/** The JSON schema a real model would be asked to fill (closed; additionalProperties false everywhere). */
+export const PLAN_JSON_SCHEMA = Object.freeze({
+  type: 'object', additionalProperties: false, required: ['intents'],
+  properties: {
+    intents: {
+      type: 'array', minItems: 1, maxItems: MAX_INTENTS,
+      items: {
+        type: 'object', additionalProperties: false, required: ['type'],
+        properties: {
+          type: { type: 'string', enum: ['service', 'dossier', 'product', 'printDelivery', 'hours', 'info'] },
+          service: { type: 'string', enum: [...PLAN_SERVICES] },
+          pages: { type: 'integer', minimum: 1, maximum: 5000 }, copies: { type: 'integer', minimum: 1, maximum: 500 },
+          color: { type: 'string', enum: ['color', 'bw'] }, sides: { type: 'integer', enum: [1, 2] },
+          fileType: { type: 'string', enum: ['pdf', 'word', 'image'] },
+          wantsDelivery: { type: 'boolean' }, asksPrice: { type: 'boolean' }, asksReadyTime: { type: 'boolean' }, asksDiscount: { type: 'boolean' }, asksDelivery: { type: 'boolean' },
+          subject: { type: 'string', enum: [...PLAN_SUBJECTS] }, grade: { type: 'string', enum: [...PLAN_GRADES] }, semester: { type: 'string', enum: [...PLAN_SEMESTERS] },
+          query: { type: 'string', maxLength: 60 },
+          when: { type: 'string', enum: [...PLAN_HOURS_WHEN] }, day: { type: 'integer', minimum: 0, maximum: 6 },
+          kind: { type: 'string', enum: [...PLAN_INFO] },
+        },
+      },
+    },
+  },
+});
+
+const ALLOWED_KEYS: Record<PlanIntent['type'], readonly string[]> = {
+  service: ['type', 'service', 'pages', 'copies', 'color', 'sides', 'fileType', 'wantsDelivery', 'asksPrice', 'asksReadyTime', 'asksDiscount'],
+  dossier: ['type', 'subject', 'grade', 'semester', 'asksPrice', 'asksDelivery'],
+  product: ['type', 'query'],
+  printDelivery: ['type'],
+  hours: ['type', 'when', 'day'],
+  info: ['type', 'kind'],
+};
+const isObj = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const isBool = (v: unknown) => v === undefined || typeof v === 'boolean';
+const inList = (list: readonly unknown[], v: unknown) => list.includes(v as never);
+const DAY_IN_TEXT = /احد|اثنين|اتنين|تنين|ثلاثا|تلاتا|اربعا|خميس|جمعه|سبت|اليوم|بكره|بكرا|sunday|monday|tuesday|wednesday|thursday|friday|saturday|today|tomorrow/u;
+
+/** "30" must be written in the message (digits or number words), as the same number — never invented */
+function numberInText(n: number, normalizedDigits: string): boolean {
+  return tokenize(normalizedDigits).some((t) => /^\d+$/.test(t) && Number(t) === n);
+}
+
+/**
+ * Strict validation. Returns a clean plan, or null when ANYTHING is wrong (the caller then uses the local engine).
+ * Accepts the raw provider answer as an object or as a JSON string (a model may wrap JSON in text: refused).
+ */
+export function validatePlan(raw: unknown, message: string): TurnPlan | null {
+  let v: unknown = raw;
+  if (typeof v === 'string') {
+    const s = v.trim();
+    if (!s.startsWith('{') || !s.endsWith('}') || s.length > MAX_PLAN_CHARS) return null;
+    try { v = JSON.parse(s); } catch { return null; }
+  }
+  if (!isObj(v)) return null;
+  try { if (JSON.stringify(v).length > MAX_PLAN_CHARS) return null; } catch { return null; }
+  if (Object.keys(v).some((k) => k !== 'intents')) return null;
+  const list = v.intents;
+  if (!Array.isArray(list) || list.length < 1 || list.length > MAX_INTENTS) return null;
+  const text = numberWordsToDigits(normalizeArabic(message));
+  const words = new Set(tokenize(text));
+  const out: PlanIntent[] = [];
+  for (const it of list) {
+    if (!isObj(it) || typeof it.type !== 'string' || !(it.type in ALLOWED_KEYS)) return null;
+    const type = it.type as PlanIntent['type'];
+    if (Object.keys(it).some((k) => !ALLOWED_KEYS[type].includes(k))) return null;
+    switch (type) {
+      case 'service': {
+        if (!inList(PLAN_SERVICES, it.service)) return null;
+        for (const k of ['pages', 'copies'] as const) {
+          if (it[k] === undefined) continue;
+          const n = it[k];
+          if (!Number.isInteger(n) || (n as number) < 1 || (n as number) > (k === 'pages' ? 5000 : 500) || !numberInText(n as number, text)) return null;
+        }
+        if (it.color !== undefined && !inList(['color', 'bw'], it.color)) return null;
+        if (it.sides !== undefined && !inList([1, 2], it.sides)) return null;
+        if (it.fileType !== undefined && !inList(['pdf', 'word', 'image'], it.fileType)) return null;
+        if (![it.wantsDelivery, it.asksPrice, it.asksReadyTime, it.asksDiscount].every(isBool)) return null;
+        out.push({ ...(it as object) } as PlanIntent);
+        break;
+      }
+      case 'dossier': {
+        if (it.subject !== undefined && !inList(PLAN_SUBJECTS, it.subject)) return null;
+        if (it.grade !== undefined && !inList(PLAN_GRADES, it.grade)) return null;
+        if (it.semester !== undefined && !inList(PLAN_SEMESTERS, it.semester)) return null;
+        if (![it.asksPrice, it.asksDelivery].every(isBool)) return null;
+        out.push({ ...(it as object) } as PlanIntent);
+        break;
+      }
+      case 'product': {
+        if (typeof it.query !== 'string') return null;
+        const q = numberWordsToDigits(normalizeArabic(it.query));
+        const qt = tokenize(q);
+        // only the customer's own words: a provider cannot add a product name, a brand or a claim
+        if (q.length < 2 || it.query.length > 60 || !qt.length || !qt.every((w) => words.has(w))) return null;
+        out.push({ type: 'product', query: it.query.trim() });
+        break;
+      }
+      case 'printDelivery':
+        out.push({ type: 'printDelivery' });
+        break;
+      case 'hours': {
+        if (!inList(PLAN_HOURS_WHEN, it.when)) return null;
+        if (it.day !== undefined && (!Number.isInteger(it.day) || (it.day as number) < 0 || (it.day as number) > 6 || !DAY_IN_TEXT.test(text))) return null;
+        out.push({ type: 'hours', when: it.when as typeof PLAN_HOURS_WHEN[number], ...(it.day !== undefined ? { day: it.day as number } : {}) });
+        break;
+      }
+      case 'info':
+        if (!inList(PLAN_INFO, it.kind)) return null;
+        out.push({ type: 'info', kind: it.kind as typeof PLAN_INFO[number] });
+        break;
+      default:
+        return null;
+    }
+  }
+  // the same intent twice is noise, not two requests
+  const seen = new Set<string>();
+  const dedup = out.filter((i) => { const key = JSON.stringify([i.type, (i as { service?: string }).service, (i as { kind?: string }).kind]); return seen.has(key) ? false : (seen.add(key), true); });
+  return { intents: dedup };
+}
