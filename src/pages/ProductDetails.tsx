@@ -20,6 +20,7 @@ import { similarProducts } from '../services/recommendations';
 import { earlyProduct, samePlainData } from '../services/productEarly';
 import { isPublicVerified } from '../services/verifiedReviews';
 import { StarsRow } from '../components/reviews/ReviewParts';
+import { metaEvents } from '../services/tracking';
 // the reviews tab (form, list, admin moderation) is loaded only when it is opened: nothing added to the first paint
 const ProductReviews = React.lazy(() => import('../components/reviews/ProductReviews'));
 
@@ -278,6 +279,11 @@ const ProductDetails: React.FC = () => {
     if (catalogueProduct) return e && samePlainData(e, catalogueProduct) ? e : catalogueProduct;
     return catalogueEmpty ? e : null;
   }, [catalogueProduct, early, id, catalogueEmpty]);
+
+  // Meta ViewContent: a REAL catalogue product is on screen (once per product view; metaEvents ignores re-renders)
+  useEffect(() => {
+    if (product && product.id === id) metaEvents.viewContent({ id: product.id, price: Number(product.price) });
+  }, [product?.id, id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [activeTab, setActiveTab] = useState<'desc' | 'reviews'>('desc');
   const [qty, setQty] = useState<number>(1);

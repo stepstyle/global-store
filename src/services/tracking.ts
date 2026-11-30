@@ -3,7 +3,8 @@
 // Nothing here runs at page load: no script tag and no request to Google or Facebook until loadTracking() is called.
 // Same IDs and the same calls the inline snippets in index.html made before (one page view on load).
 
-import { IS_LIVE } from '../config/deployEnv';
+import { IS_LIVE } from '../config/deployEnv.ts';
+import { createMetaEvents, browserStore, type MetaCall } from './metaEvents.ts';
 
 const GA_MEASUREMENT_ID = 'G-E4P313LDJ0';
 const META_PIXEL_ID = '406363479141487';
@@ -43,6 +44,42 @@ export function loadTracking(): void {
     fb.src = 'https://connect.facebook.net/en_US/fbevents.js';
     document.head.appendChild(fb);
   }
+  // no automatic button-click / page-metadata collection: only the events this file and metaEvents.ts send explicitly
+  // (the checkout form must never be scraped). Automatic ADVANCED MATCHING is a setting in Meta Events Manager — keep OFF.
+  w.fbq('set', 'autoConfig', false, META_PIXEL_ID);
   w.fbq('init', META_PIXEL_ID);
   w.fbq('track', 'PageView');
 }
+
+/** the customer's stored cookie choice (same key as CookieBanner): only 'accepted' allows any tracking */
+export const CONSENT_KEY = 'anta_cookie_consent_v1';
+export function hasTrackingConsent(): boolean {
+  try { return typeof window !== 'undefined' && window.localStorage.getItem(CONSENT_KEY) === 'accepted'; } catch { return false; }
+}
+
+/**
+ * Where a Meta event goes:
+ * - live build + consent -> the Pixel (loaded on demand: the consent effect may run after the page's own effect);
+ * - LOCAL test build with VITE_META_EVENTS_SINK=record -> window.__metaEvents (no network; compile-time removed from live);
+ * - anything else (no consent, previews, local builds) -> nowhere.
+ */
+export function sendMetaEvent(call: MetaCall): 'sent' | 'recorded' | 'dropped' {
+  if (typeof window === 'undefined') return 'dropped';
+  const w = window as any;
+  if (!IS_LIVE) {
+    if ((import.meta as any).env?.VITE_META_EVENTS_SINK === 'record' && hasTrackingConsent()) {
+      (w.__metaEvents = w.__metaEvents || []).push(JSON.parse(JSON.stringify(call)));
+      return 'recorded';
+    }
+    return 'dropped';
+  }
+  if (!hasTrackingConsent()) return 'dropped';
+  loadTracking();
+  try {
+    w.fbq(call.cmd, call.name, call.params, call.eventID ? { eventID: call.eventID } : undefined);
+    return 'sent';
+  } catch { return 'dropped'; }
+}
+
+/** the site's single Meta commerce-events instance (metaEvents.ts: what / when / how often; this file: consent + where) */
+export const metaEvents = createMetaEvents({ sink: sendMetaEvent, local: browserStore('localStorage'), session: browserStore('sessionStorage') });

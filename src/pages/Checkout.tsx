@@ -58,6 +58,7 @@ import SecondOrderStatus from '../components/wheel/SecondOrderStatus';
 import { googleMessage, saveCheckoutResume, takeCheckoutResume, type GoogleOutcome } from '../services/googleGate';
 import { readCheckoutDraft, saveCheckoutDraft, clearCheckoutDraft, type CheckoutDraft } from '../services/checkoutDraft';
 import { currentGoogleUid, finishGoogleRedirect, googlePopup, googleRedirect } from '../services/googleAuth';
+import { metaEvents } from '../services/tracking';
 
 // Owner's rule: every order is confirmed by a Google account (signed in BEFORE sending; the Worker checks the signed
 // token itself once ORDER_SIGN_IN=google). VITE_ORDER_SIGN_IN=optional keeps the old guest checkout (tests / rollback).
@@ -585,6 +586,14 @@ const Checkout: React.FC = () => {
       }, 0),
     [validatedCart]
   );
+  // Meta InitiateCheckout: the checkout is open with a real cart, priced from the LIVE catalogue (the numbers the order
+  // server checks). Once per cart content per browser session (metaEvents de-duplicates reloads / re-renders).
+  useEffect(() => {
+    if (!validatedCart.length || !(products as Product[])?.length) return;
+    const lines = validatedCart.map((i: any) => ({ id: String(i.id), quantity: clampQty(i.quantity), price: Number(i.price) }));
+    if (lines.some((l) => !(l.price > 0))) return;
+    metaEvents.initiateCheckout(lines, subtotal);
+  }, [validatedCart, products, subtotal]);
 
   const totalItems = useMemo(
     () => validatedCart.reduce((sum: number, item: any) => sum + clampQty(item.quantity), 0),
@@ -753,6 +762,10 @@ const Checkout: React.FC = () => {
         sessionStorage.setItem(`order_success_${r.orderId}`, JSON.stringify(r.payload));
       } catch {}
       confirmedOrders().add(r.orderId);
+      // Meta: the Worker RECORDED the order (pending the owner's approval) -> custom «OrderPlaced», once per order id ever
+      // (a replay / verify of the same order is not counted again). NOT a Purchase (that needs the owner's decision).
+      metaEvents.orderPlaced({ id: r.orderId, total: Number((r.payload as any)?.total), paymentMethod: String((r.payload as any)?.paymentMethod || ''),
+        items: (((r.payload as any)?.items) || []).map((i: any) => ({ productId: String(i.productId), quantity: Number(i.quantity), price: Number(i.price) })) });
       // the prize travelled with this (signed-in) order: it is now reserved for it
       if (wheelAttachRef.current) { choosePrize(null); wheelAttachRef.current = null; }
       lastPayloadRef.current = null;

@@ -1,5 +1,5 @@
 // src/App.tsx
-import React, { useState, createContext, useContext, Suspense, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, createContext, useContext, Suspense, useEffect, useCallback, useMemo, useRef } from 'react';
 import { HashRouter, Routes, Route, useLocation, Navigate } from 'react-router-dom';
 
 // Components
@@ -28,6 +28,7 @@ import { doc, getDoc, getFirestore } from 'firebase/firestore';
 import Account from './pages/Account';
 import { WHEEL_ENABLED, prefetchWheelPublic } from './services/wheel';
 import { BACKEND_ENABLED } from './config/deployEnv';
+import { metaEvents } from './services/tracking';
 const Home = React.lazy(() => import('./pages/Home'));
 const Shop = React.lazy(() => import('./pages/Shop'));
 const Offers = React.lazy(() => import('./pages/Offers'));
@@ -133,6 +134,9 @@ const App: React.FC = () => {
   const [catalogError, setCatalogError] = useState(false);
   // initialised from storage synchronously: the save effect below can never overwrite a saved cart with []
   const [cart, setCart] = useState<CartItem[]>(() => readStoredCart<CartItem>(browserStorage()));
+  // the cart as last rendered (for measuring what an add REALLY added, see addToCart)
+  const cartRef = useRef<CartItem[]>(cart);
+  useEffect(() => { cartRef.current = cart; }, [cart]);
   const [wishlist, setWishlist] = useState<Set<string>>(new Set());
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [quickViewProduct, setQuickViewProduct] = useState<Product | null>(null);
@@ -226,6 +230,21 @@ const App: React.FC = () => {
     const requestedQty = Math.max(1, Math.round(quantity));
     const variant = (product as any).selectedVariant;
     const cartItemId = generateCartItemId(product, variant);
+
+    // Meta AddToCart: the quantity REALLY added, computed with the same stock rule as below on the cart as it is now
+    // (outside the state updater, which React may run later or twice) — 0 (refused / at the stock limit) sends nothing
+    {
+      const current = cartRef.current.find((i) => generateCartItemId(i, i.selectedVariant) === cartItemId)?.quantity ?? 0;
+      const stockLimit = variant && variant.stock !== undefined ? variant.stock : product.stock;
+      const added = stockLimit !== undefined && current + requestedQty > stockLimit ? Math.max(0, stockLimit - current) : requestedQty;
+      if (added > 0) {
+        metaEvents.addToCart({ id: String(product.id), quantity: added, price: Number(variant?.price ?? product.price) });
+        // a second click before React re-renders must see this addition
+        cartRef.current = current
+          ? cartRef.current.map((i) => (generateCartItemId(i, i.selectedVariant) === cartItemId ? { ...i, quantity: current + added } : i))
+          : [...cartRef.current, { ...(product as any), quantity: added }];
+      }
+    }
 
     setCart((prev) => {
       // نبحث في السلة باستخدام الـ cartItemId بدلاً من product.id العادي
