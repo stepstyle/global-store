@@ -110,6 +110,21 @@ function onlyDestination(t: string): boolean {
 }
 // the customer explicitly means an order of PRODUCTS from the online store (then the store's delivery policy applies)
 const STORE_ORDER_RE = /طلبات المتجر|طلب(?:يه|يتي)? (?:من )?(?:المتجر|الموقع)|المنتجات|مشترياتي|الاوردر|اوردر|طلبات الموقع|السله/u;
+// ------------------------------------------------------------------ a bare day («الخميس», «والجمعة؟», «طيب بكرا؟»)
+const BARE_DAY_FILLER = new Set(['و', 'طيب', 'طب', 'بس', 'يوم', 'ويوم', 'وال', 'عن', 'شو', 'وشو', 'ومتى', 'متى', 'متي', 'وبالنسبه', 'بالنسبه', 'ل', 'هاد', 'هذا']);
+const BARE_DAYS: [RegExp, string][] = [
+  [/^(?:ال)?احد$/u, 'الأحد'], [/^(?:ال)?(?:اثنين|اتنين|تنين)$/u, 'الإثنين'], [/^(?:ال)?(?:ثلاثا|تلاتا|ثلاثاء)$/u, 'الثلاثاء'],
+  [/^(?:ال)?(?:اربعا|اربعاء)$/u, 'الأربعاء'], [/^(?:ال)?خميس$/u, 'الخميس'], [/^(?:ال)?جمعه$/u, 'الجمعة'], [/^(?:ال)?سبت$/u, 'السبت'],
+  [/^(?:بكرا|بكره|بكرة)$/u, 'بكرا'], [/^اليوم$/u, 'اليوم'],
+];
+/** the day a message consists of (+ fillers only), or null */
+export function bareDay(t: string): { label: string; norm: string } | null {
+  const tokens = t.split(' ').filter(Boolean).map((w) => (w.length > 2 && w.startsWith('و') && !BARE_DAY_FILLER.has(w) ? w.slice(1) : w)).filter((w) => !BARE_DAY_FILLER.has(w));
+  if (tokens.length !== 1) return null;
+  for (const [re, label] of BARE_DAYS) if (re.test(tokens[0])) return { label: label === 'بكرا' || label === 'اليوم' ? label : `يوم ${label}`, norm: tokens[0] };
+  return null;
+}
+
 /** «لإربد», «للزرقاء», «لعمّان» */
 const toPlace = (name: string) => (name.startsWith('ال') ? `لل${name.slice(2)}` : `ل${name}`);
 
@@ -134,6 +149,8 @@ export interface AssistantSession {
   service: ServiceCtx | null;
   dossier: DossierCtx | null;
   turns: number;
+  /** the turn of the last opening-hours answer: a bare «الخميس» / «والجمعة؟» / «طيب بكرا؟» right after it asks for that day */
+  lastHoursTurn?: number;
 }
 export const MAX_TURNS = 60;
 
@@ -203,7 +220,8 @@ const INFO_RES: [InfoKind, RegExp][] = [
   ['returns', /ارجاع|ترجيع|استرجاع|استبدال|ابدل|بدل المنتج|ارجع المنتج|ارجعه|برجعه|برجعها|بقدر ارجع|بترجعو|ضمان|خربان|خربانه|معطل|تالف|عطل مصنعي/u],
   ['address', /وين محلكم|وين المكتبه|وين مكانكم|وينكم|وين موقعكم|عنوان|موقعكم|لوكيشن|location|كيف اوصلكم|خريطه/u],
   // not a bare «ساعات» / «ساعة»: the store sells clocks («ساعة مكتب»)
-  ['hours', /دوام|ساعات الدوام|ساعات العمل|ساعات دوام|بتفتحو|فاتحين|مفتوحين|مفتوحه|بتسكرو|مسكرين|امتي بتفتح|اوقات العمل|اوقات الدوام|بتفتح|بتسكر|(?:^|\s)(?:ب|بت|ت|بي)?فتحوا?(?=\s|$)|للساعه كم|لحد اي ساعه|لاي ساعه|لايمتي|لحد ايمتي|ليله (?:ال)?(?:خميس|جمعه|سبت|احد)|opening hours|open now|working hours/u],
+  // the VERB «بتداوم / بتداوموا / تداوموا / مداومين» (= «are you open?») contains «داوم», not the noun «دوام»
+  ['hours', /دوام|(?:^|\s)و?(?:ب|بت|ت|بي|بن|ن|م)?داوم(?:و|وا|ين|ون|ي)?(?=\s|$)|ساعات الدوام|ساعات العمل|ساعات دوام|بتفتحو|فاتحين|مفتوحين|مفتوحه|بتسكرو|مسكرين|امتي بتفتح|اوقات العمل|اوقات الدوام|بتفتح|بتسكر|(?:^|\s)(?:ب|بت|ت|بي)?فتحوا?(?=\s|$)|للساعه كم|لحد اي ساعه|لاي ساعه|لايمتي|لحد ايمتي|ليله (?:ال)?(?:خميس|جمعه|سبت|احد)|opening hours|open now|working hours/u],
   ['contact', /رقمكم|رقم التلفون|رقم الهاتف|تلفون|واتس|اتصل|تواصل|ايميل|email/u],
   ['order', /كيف اطلب|طريقه الطلب|كيف بطلب|كيف بدي اطلب|اعمل طلب|كيف اشتري|طريقه الشرا/u],
   ['discount', /(?:^|\s)(?:ال)?(?:خصم|خصومات)(?=\s|$)/u],
@@ -995,6 +1013,7 @@ async function executePlan(s: AssistantSession, plan: TurnPlan, raw: string, t: 
       if (s.focus === 'service' && s.service) { s.service.fulfilment = 'delivery'; s.service.destination = dest ?? s.service.destination ?? null; }
     } else if (i.type === 'hours') {
       parts.push(infoReply(['hours'], k, { text: t, now: ctx.now }));
+      s.lastHoursTurn = s.turns;
     } else if (i.type === 'info') {
       parts.push(infoReply([i.kind], k, { text: t, now: ctx.now }));
     }
@@ -1066,6 +1085,21 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
 
   if (RESET_RE.test(` ${t} `)) {
     return { session: newSession(), reply: reply({ topic: 'help', text: 'تمام، بلّشنا من جديد. كيف بقدر أساعدك؟', question: { text: 'شو بتحب؟', options: [...START_OPTIONS] } }) };
+  }
+
+  // a message that is ONLY a day («الخميس», «والجمعة؟», «طيب بكرا؟», «يوم السبت»): right after an opening-hours answer it
+  // asks for that day's hours; otherwise one clarifying question — never a product search. A product NAME with a day in
+  // it («مفكرة الخميس») is not a bare day and is searched as before.
+  {
+    const day = bareDay(t);
+    if (day) {
+      if (s.lastHoursTurn !== undefined && s.turns - s.lastHoursTurn <= 2) {
+        s.lastHoursTurn = s.turns;
+        return { session: s, reply: infoReply(['hours'], k, { text: `دوام ${day.norm}`, now: ctx.now }) };
+      }
+      return { session: s, reply: reply({ topic: 'info', text: `بتسأل عن دوام المكتبة ${day.label}؟ وإذا بتدور على منتج، اكتبلي اسمه.`,
+        question: { text: 'شو بتقصد؟', options: [`دوام ${day.label}`, 'الدوام كامل'] } }) };
+    }
   }
 
   // 0) a compound message and an understanding provider: plan -> strict validation -> the same answer code.
@@ -1190,6 +1224,7 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
       const text = k.printDelivery === 'yes' && what ? `${printDeliveryLine(k)}\nضفت التوصيل لرسالة ${what} على واتساب.` : `${printDeliveryLine(k)}\n${r.text}`;
       return { session: s, reply: { ...r, text, actions: r.actions.map(withDelivery) } };
     }
+    if (info.includes('hours')) s.lastHoursTurn = s.turns;
     return { session: s, reply: infoReply(info, k, { text: t, now: ctx.now }) };
   }
   const faq = matchFaq(t, k);
