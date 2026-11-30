@@ -83,7 +83,11 @@ const ShopAssistant: React.FC = () => {
   const session = useRef<AssistantSession>(newSession());
   const seq = useRef(0);
   const endRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // phones: the on-screen keyboard shrinks the VISUAL viewport only (iOS Safari, Chrome Android) — the panel follows it
+  // so the input box stays above the keyboard
+  const [vv, setVv] = useState<{ bottom: number; height: number } | null>(null);
   const list = useMemo(() => (Array.isArray(products) ? products : []), [products]);
   const launcherRef = useRef<HTMLButtonElement>(null);
   // the closed button never sits on one of the page's own controls (a product card's «أضف للسلة», a link…):
@@ -149,7 +153,31 @@ const ShopAssistant: React.FC = () => {
     loadAssistantKnowledge().then((k) => { if (alive) setKnowledge(k); }).catch(() => {});
     return () => { alive = false; };
   }, [open]);
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [turns, busy, open]);
+  // after each turn: show the customer's last message and the START of the answer (a long answer is read from its top);
+  // a short answer simply ends at the bottom. Only the chat list scrolls — never the page behind the panel.
+  useEffect(() => {
+    const sc = scrollerRef.current;
+    if (!sc) return;
+    const users = sc.querySelectorAll<HTMLElement>('[data-turn="user"]');
+    const lastUser = users[users.length - 1];
+    const maxTop = sc.scrollHeight - sc.clientHeight;
+    const top = busy || !lastUser ? maxTop : Math.min(maxTop, Math.max(0, lastUser.offsetTop - 8));
+    const reduce = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    sc.scrollTo({ top, behavior: reduce ? 'auto' : 'smooth' });
+  }, [turns, busy, open]);
+  useEffect(() => {
+    if (!open) { setVv(null); return; }
+    const v = window.visualViewport;
+    if (!v) return;
+    const on = () => {
+      if (window.innerWidth >= 640) { setVv(null); return; }
+      const bottom = Math.max(0, Math.round(window.innerHeight - v.height - v.offsetTop));
+      setVv(bottom > 40 ? { bottom, height: Math.round(v.height) } : null);
+    };
+    on();
+    v.addEventListener('resize', on); v.addEventListener('scroll', on);
+    return () => { v.removeEventListener('resize', on); v.removeEventListener('scroll', on); };
+  }, [open]);
   // Escape closes the panel (keyboard / accessibility)
   useEffect(() => {
     if (!open) return;
@@ -185,6 +213,11 @@ const ShopAssistant: React.FC = () => {
   if (isCartOpen || HIDDEN_ON.test(pathname)) return null;
   const close = () => setOpen(false);
   const lastId = turns.length ? turns[turns.length - 1].id : -1;
+  // ONE WhatsApp button at a time: on the most recent answer that has one (in a thread it carries all the details);
+  // other buttons (links) only on the latest answer; a note is shown the first time only
+  const lastWaId = [...turns].reverse().find((t) => t.reply?.actions.some((a) => a.kind === 'whatsapp'))?.id ?? -1;
+  const firstNoteAt = new Map<string, number>();
+  for (const t of turns) for (const n of t.reply?.notes ?? []) if (!firstNoteAt.has(n)) firstNoteAt.set(n, t.id);
 
   return (
     <>
@@ -215,8 +248,11 @@ const ShopAssistant: React.FC = () => {
       )}
 
       {open && (
-        <div className="fixed z-[105] inset-x-0 bottom-0 sm:inset-x-auto sm:end-6 sm:bottom-6 sm:w-[410px]" role="dialog" aria-label={L('مساعد المكتبة', 'Library assistant')} data-testid="assistant-panel" dir={isAr ? 'rtl' : 'ltr'} lang={isAr ? 'ar' : 'en'}>
-          <div className="flex flex-col h-[82dvh] sm:h-[640px] max-h-[calc(100dvh-1rem)] bg-paper rounded-t-[1.75rem] sm:rounded-[1.75rem] shadow-lift ring-1 ring-ink-900/10 overflow-hidden">
+        <div className="fixed z-[105] inset-x-0 bottom-0 sm:inset-x-auto sm:end-6 sm:bottom-6 sm:w-[410px] sm:max-w-[calc(100vw-3rem)]" role="dialog" aria-label={L('مساعد المكتبة', 'Library assistant')} data-testid="assistant-panel" dir={isAr ? 'rtl' : 'ltr'} lang={isAr ? 'ar' : 'en'}
+          style={vv ? { bottom: vv.bottom } : undefined}>
+          {/* desktop: 24px from the bottom -> the height leaves 3rem, so the header never goes above the screen (zoom 200%) */}
+          <div className="flex flex-col h-[82dvh] sm:h-[640px] max-h-[calc(100dvh-1rem)] sm:max-h-[calc(100dvh-3rem)] bg-paper rounded-t-[1.75rem] sm:rounded-[1.75rem] shadow-lift ring-1 ring-ink-900/10 overflow-hidden"
+            style={vv ? { maxHeight: vv.height - 8 } : undefined}>
             <div className="flex items-center gap-3 bg-ink-900 text-white px-4 py-3.5">
               <span className="w-9 h-9 rounded-2xl bg-gold-400 text-ink-900 flex items-center justify-center shrink-0"><Sparkles size={18} /></span>
               <div className="flex-1 min-w-0">
@@ -231,7 +267,9 @@ const ShopAssistant: React.FC = () => {
               <button type="button" onClick={close} className="w-9 h-9 rounded-full hover:bg-white/10 flex items-center justify-center" aria-label={L('إغلاق', 'Close')}><X size={19} /></button>
             </div>
 
-            <div className="flex-1 overflow-y-auto px-3.5 py-4 space-y-3" aria-live="polite">
+            {/* the scrollbar keeps a gutter on BOTH sides: with a classic (desktop) scrollbar the content stays centred instead
+                of being pushed against one edge; phones use overlay scrollbars (no change) */}
+            <div ref={scrollerRef} className="relative flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-4 space-y-3 [scrollbar-gutter:stable_both-edges] [scrollbar-width:thin]" aria-live="polite">
               {!isAr && (
                 // English site: the assistant's answers are in Arabic (said plainly, not hidden); products show their English names
                 <div className="rounded-2xl bg-gold-50 ring-1 ring-gold-200 px-4 py-3 text-[13.5px] leading-6 text-ink-800" data-testid="assistant-english-note">
@@ -240,6 +278,10 @@ const ShopAssistant: React.FC = () => {
               )}
               <div className="rounded-2xl bg-white ring-1 ring-ink-900/[0.06] px-4 py-3 text-[14.5px] leading-7 text-ink-800" dir="rtl" lang="ar">
                 أهلا وسهلا! أنا مساعد المكتبة. بساعدك تلاقي منتج أو هدية من الموقع، وبجهزلك رسالة واتساب للاستفسار عن الطباعة والتصوير والدوسيات، وبجاوبك عن التوصيل والدفع.
+                {/* the privacy notice: once, here (it used to be a fixed footer under the input, taking chat space) */}
+                <div className="mt-2 text-[12px] leading-5 text-ink-500" data-testid="assistant-privacy">
+                  🔒 {L('المساعد ما بينشئ طلبات وما بيستلم ملفات، والمحادثة ما بتنحفظ. أزرار واتساب بتفتح رسالة جاهزة وإنت اللي بتبعتها.', 'The assistant never places orders or receives files, and the chat is not saved. WhatsApp buttons open a prepared message that you send yourself.')}
+                </div>
                 <div className="flex flex-wrap gap-1.5 mt-3">
                   {START_OPTIONS.map((s) => (
                     <button key={s} type="button" onClick={() => ask(s)} disabled={busy} className="rounded-full bg-paper-100 ring-1 ring-ink-900/[0.08] px-3 py-1.5 text-[13px] font-semibold text-ink-800 hover:bg-gold-50 disabled:opacity-50" data-testid="assistant-start">{isAr ? s : `${START_EN[s] ?? s}`}</button>
@@ -248,10 +290,10 @@ const ShopAssistant: React.FC = () => {
               </div>
 
               {turns.map((t) => t.role === 'user' ? (
-                <div key={t.id} className="flex justify-start"><div className="max-w-[85%] rounded-2xl rounded-ss-md bg-ink-900 text-white px-3.5 py-2.5 text-[14.5px] whitespace-pre-line" dir="auto">{t.text}</div></div>
+                <div key={t.id} className="flex justify-start min-w-0" data-turn="user"><div className="max-w-[85%] min-w-0 rounded-2xl rounded-ss-md bg-ink-900 text-white px-3.5 py-2.5 text-[14.5px] whitespace-pre-line [overflow-wrap:anywhere]" dir="auto" data-testid="assistant-user">{t.text}</div></div>
               ) : (
-                <div key={t.id} className="space-y-2" data-testid="assistant-answer" data-topic={t.reply?.topic} dir="rtl" lang="ar">
-                  <div className="rounded-2xl bg-white ring-1 ring-ink-900/[0.06] px-3.5 py-2.5 text-[14.5px] leading-7 text-ink-800 whitespace-pre-line">{t.text}</div>
+                <div key={t.id} className="space-y-2 min-w-0" data-testid="assistant-answer" data-turn="assistant" data-topic={t.reply?.topic} dir="rtl" lang="ar">
+                  <div className="rounded-2xl bg-white ring-1 ring-ink-900/[0.06] px-3.5 py-2.5 text-[14.5px] leading-7 text-ink-800 whitespace-pre-line [overflow-wrap:anywhere]">{t.text}</div>
                   {t.reply?.products.length ? (
                     <div className="grid gap-2">
                       {t.reply.products.map((r) => (
@@ -270,9 +312,9 @@ const ShopAssistant: React.FC = () => {
                       ))}
                     </div>
                   ) : null}
-                  {t.reply?.notes.length ? (
+                  {t.reply?.notes.some((n) => firstNoteAt.get(n) === t.id) ? (
                     <ul className="text-[12.5px] leading-6 text-ink-500 space-y-1 px-1" data-testid="assistant-notes">
-                      {t.reply.notes.map((n) => <li key={n}>• {n}</li>)}
+                      {t.reply.notes.filter((n) => firstNoteAt.get(n) === t.id).map((n) => <li key={n}>• {n}</li>)}
                     </ul>
                   ) : null}
                   {t.reply?.question && t.id === lastId && (
@@ -285,11 +327,14 @@ const ShopAssistant: React.FC = () => {
                       </div>
                     </div>
                   )}
-                  {t.reply?.actions.length ? (
-                    <div className="flex flex-wrap gap-2">
-                      {t.reply.actions.map((a) => <ActionButton key={a.label} a={a} onNavigate={close} />)}
-                    </div>
-                  ) : null}
+                  {(() => {
+                    const shown = (t.reply?.actions ?? []).filter((a) => (a.kind === 'whatsapp' ? t.id === lastWaId : t.id === lastId));
+                    return shown.length ? (
+                      <div className="flex flex-wrap gap-2 min-w-0">
+                        {shown.map((a) => <ActionButton key={a.label} a={a} onNavigate={close} />)}
+                      </div>
+                    ) : null;
+                  })()}
                 </div>
               ))}
               {busy && <div className="flex items-center gap-2 text-[13px] text-ink-500 px-1"><Loader2 size={15} className="animate-spin" /> {L('لحظة…', 'One moment…')}</div>}
@@ -315,7 +360,6 @@ const ShopAssistant: React.FC = () => {
                 <Send size={17} className={isAr ? 'rotate-180' : ''} />
               </button>
             </form>
-            <div className="bg-white text-[10.5px] text-ink-400 text-center pb-2 -mt-1 px-3">{L('المساعد ما بينشئ طلبات وما بيستلم ملفات، والمحادثة ما بتنحفظ. أزرار واتساب بتفتح رسالة جاهزة وإنت اللي بتبعتها.', 'The assistant never places orders or receives files, and the chat is not saved. WhatsApp buttons open a prepared message that you send yourself.')}</div>
           </div>
         </div>
       )}

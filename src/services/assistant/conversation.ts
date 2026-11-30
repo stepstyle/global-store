@@ -513,7 +513,7 @@ function serviceReply(s: ServiceCtx, k: StoreKnowledge, opts: { deliveryAsked: b
   if (opts.deliveryAsked || s.fulfilment === 'delivery') {
     const push = (x: string) => (opts.deliveryAsked && first ? lines.unshift(x) : lines.push(x));
     // available (owner), but no own fee / time / area is assumed: the library confirms them on WhatsApp
-    if (k.printDelivery === 'yes') push('أكيد، منوصّل المطبوعات 👍 رسوم التوصيل والموعد والمنطقة بتأكدهم المكتبة معك على واتساب قبل التنفيذ.');
+    if (k.printDelivery === 'yes') push(printDeliveryLine(k));
     else if (k.printDelivery === 'no') push('توصيل الأوراق المطبوعة مش متاح حاليًا؛ بتقدر تستلمها من المكتبة.');
     else push('توصيل الأوراق المطبوعة مش مؤكد عندي؛ المكتبة بتحكيلك إذا ممكن وكم الرسوم. (رسوم التوصيل المكتوبة بالموقع هي لطلبات المنتجات.)');
   }
@@ -526,10 +526,10 @@ function serviceReply(s: ServiceCtx, k: StoreKnowledge, opts: { deliveryAsked: b
   }
   // a service the owner marked unavailable: no "send your file" invitation, only a plain question
   const fileKinds = (s.kind === 'print' || s.kind === 'photoPrint') && info.available !== 'no';
-  if (fileKinds && first) notes.push('الموقع ما بيستلم ولا بيحفظ ملفك: لما تفتح واتساب بترفق الملف (PDF أو Word أو صورة) إنت بنفسك وبتبعته.');
+  if (fileKinds && first) notes.push('الموقع ما بيستلم ولا بيحفظ ملفك؛ بترفقه إنت على واتساب.');
   if (s.kind === 'idCopy' && first) notes.push('ما في داعي ترفع هويتك أو وثائقك عالموقع. الأفضل تجيب الأصل عالمكتبة، أو تبعتها على واتساب إذا إنت مرتاح.');
   if (s.kind === 'copy' && first) notes.push('تصوير الأوراق بيكون من الأصل بالمكتبة؛ وإذا عندك نسخة إلكترونية بتقدر تبعتها على واتساب كطباعة.');
-  if (first) notes.push('ما في إشي بيتأكد (التنفيذ أو الموعد أو التوصيل) إلا لما ترد عليك المكتبة.');
+  if (first) notes.push('التنفيذ والموعد والتوصيل بيتأكدوا لما ترد عليك المكتبة.');
   const label = fileKinds ? 'إرسال الملف على واتساب' : info.available !== 'no' && (s.kind === 'copy' || s.kind === 'idCopy') ? 'استفسار عن التصوير على واتساب' : 'استفسار على واتساب';
   const subject = fileKinds ? `بدي ${name}، ورح أرفق الملف هون.` : `بدي أستفسر عن ${name}.`;
   // the prepared message asks for the price; it never contains one
@@ -552,19 +552,27 @@ function dossierReply(d: DossierCtx, ctx: AssistantContext): AssistantReply {
   // The owner confirmed the PREPARATION service only; that never means a given dossier / edition / teacher exists.
   const asked = d.kind || d.subject || d.grade || d.teacher;
   const lines: string[] = [];
+  const next = (['subject', 'grade', 'semester'] as DossierSlot[]).find((s) => !d[s] && !d.asked.includes(s));
+  const UNCONFIRMED = 'بالذات مش مسجّلة على الموقع، فتوفرها وسعرها بتأكدهم المكتبة معك على واتساب';
   if (k.dossiers.available === 'yes') {
-    lines.push(asked
-      ? `أكيد، عنا خدمة تجهيز الدوسيات والملازم. بس «${what}» بالذات مش مسجّلة على الموقع، فتوفرها وسعرها بتأكدهم المكتبة معك على واتساب.`
-      : 'أكيد، عنا خدمة تجهيز الدوسيات والملازم. توفر أي دوسية معيّنة وسعرها بتأكدهم المكتبة معك على واتساب.');
-    if (k.dossiers.note) lines.push(k.dossiers.note);
+    if (!d.introduced) {
+      // first answer: the service + the reservation, once
+      lines.push(asked
+        ? `أكيد، عنا خدمة تجهيز الدوسيات والملازم. بس «${what}» ${UNCONFIRMED}.`
+        : 'أكيد، عنا خدمة تجهيز الدوسيات والملازم. توفر أي دوسية معيّنة وسعرها بتأكدهم المكتبة معك على واتساب.');
+      if (k.dossiers.note) lines.push(k.dossiers.note);
+    } else if (next) {
+      // a follow-up detail: just confirm what was understood (the question card asks the next detail)
+      lines.push(`تمام، «${what}».`);
+    } else {
+      // the last detail: the reservation again (this is what the WhatsApp message asks), then the message is ready
+      lines.push(`تمام، «${what}» ${UNCONFIRMED}. جهّزتلك الرسالة.`);
+    }
   } else if (k.dossiers.available === 'no') {
     lines.push(`تجهيز الدوسيات والملازم مش متوفر عنا حاليًا، و«${what}» مش مسجّلة على الموقع. بتقدر تسأل المكتبة على واتساب.`);
   } else {
     lines.push(`ما عندي «${what}» مسجّلة على الموقع هلّق، فما بقدر أحكيلك إنها موجودة ولا كم سعرها — المكتبة بتأكدلك التوفر والسعر على واتساب.`);
   }
-  const next = (['subject', 'grade', 'semester'] as DossierSlot[]).find((s) => !d[s] && !d.asked.includes(s));
-  if (next) lines.push('احكيلي كمان تفصيلة عشان أجهزلك رسالة الاستفسار:');
-  else lines.push('جهّزتلك رسالة واتساب فيها التفاصيل.');
   return reply({ topic: 'dossier', text: lines.join('\n'), notes, question: next ? DOSSIER_Q[next] : null,
     actions: [wa(k, 'استفسار عن توفر دوسية', 'بدي أستفسر عن توفر وسعر:', details.length ? details : ['دوسيات / ملازم'])] });
 }
@@ -729,7 +737,7 @@ function shopHref(i: DiscoveryIntent): string {
 
 /** printed-material delivery (owner setting): available / not available / not confirmed — never a fee, time or area */
 export function printDeliveryLine(k: StoreKnowledge): string {
-  if (k.printDelivery === 'yes') return 'أكيد، منوصّل المطبوعات 👍 رسوم التوصيل والموعد والمنطقة بتأكدهم المكتبة معك على واتساب قبل التنفيذ.';
+  if (k.printDelivery === 'yes') return 'أكيد، منوصّل المطبوعات 👍 رسوم التوصيل والموعد والمنطقة بتأكدهم المكتبة قبل التنفيذ.';
   if (k.printDelivery === 'no') return 'توصيل الأوراق المطبوعة مش متاح حاليًا؛ بتقدر تستلمها من المكتبة.';
   return 'توصيل الأوراق المطبوعة مش مؤكد عندي؛ المكتبة بتحكيلك إذا ممكن وكم الرسوم. (رسوم التوصيل المكتوبة بالموقع هي لطلبات المنتجات.)';
 }
@@ -969,12 +977,21 @@ async function executePlan(s: AssistantSession, plan: TurnPlan, raw: string, t: 
   // question the customer cannot see — drop it there (that part's detail is asked on the next turn)
   const asking = parts.find((p) => p.question);
   const ASK_MORE = 'احكيلي كمان تفصيلة عشان أجهزلك رسالة الاستفسار:';
-  const texts = parts.map((p) => (p === asking ? p.text : p.text.split('\n').filter((l) => l !== ASK_MORE).join('\n')));
+  const lines = parts.flatMap((p) => (p === asking ? p.text : p.text.split('\n').filter((l) => l !== ASK_MORE).join('\n')).split('\n'))
+    .map((l) => l.trim()).filter(Boolean);
+  // «أكيد، عنا طباعة المستندات.» + «أكيد، عنا التجليد.» -> «أكيد، عنا طباعة المستندات والتجليد.» (one line, no repetition)
+  const AKID = /^أكيد، عنا (.+)\.$/u;
+  const akid = lines.map((l) => AKID.exec(l)?.[1] ?? null);
+  const names = akid.filter((x): x is string => Boolean(x));
+  const merged = names.length > 1
+    ? lines.flatMap((l, n) => (akid[n] === null ? [l] : n === akid.findIndex((x) => x !== null) ? [`أكيد، عنا ${names.slice(0, -1).join('، ')} و${names[names.length - 1]}.`] : []))
+    : lines;
+  const texts = [...new Set(merged)];
   return {
     session: s,
     reply: reply({
       topic: 'multi',
-      text: texts.filter(Boolean).join('\n\n'),
+      text: texts.join('\n'),
       notes: [...new Set(parts.flatMap((p) => p.notes))].slice(0, 4),
       products: parts.flatMap((p) => p.products).slice(0, RESULT_LIMIT),
       question: asking?.question ?? null,
@@ -1080,8 +1097,14 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
     }
     // "…وبتوصلوا؟" right after a dossier question: delivering the dossier (printed material), not store-order fees
     if (info.includes('delivery') && s.focus === 'dossier' && s.dossier) {
-      const r = dossierReply(s.dossier, ctx);
-      return { session: s, reply: { ...r, text: `${printDeliveryLine(k)}\n${r.text}` } };
+      // the delivery line + a short confirmation of the dossier (not the whole dossier answer again); the prepared
+      // WhatsApp message now also asks for delivery
+      const r = dossierReply({ ...s.dossier, introduced: true }, ctx);
+      const withDelivery = (a: AssistantAction): AssistantAction => (a.kind === 'whatsapp'
+        ? { ...a, href: waLink(k.store.whatsappIntl, `${decodeURIComponent(a.href.split('text=')[1] ?? '')}\n- بدي توصيل`) } : a);
+      const what = r.text.match(/«[^»]+»/)?.[0];
+      const text = k.printDelivery === 'yes' && what ? `${printDeliveryLine(k)}\nضفت التوصيل لرسالة ${what} على واتساب.` : `${printDeliveryLine(k)}\n${r.text}`;
+      return { session: s, reply: { ...r, text, actions: r.actions.map(withDelivery) } };
     }
     return { session: s, reply: infoReply(info, k, { text: t, now: ctx.now }) };
   }
