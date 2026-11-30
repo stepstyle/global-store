@@ -59,12 +59,17 @@ export async function runCase(c, provider, ctx, { pacer = null, budget } = {}) {
     session = r.session; reply = r.reply;
     const call = inst.calls.length > before ? inst.calls[inst.calls.length - 1] : null;
     if (call?.done) await call.done;                       // a timed-out call may still return a (valid) plan
-    const executed = Boolean(r.reply.route);
-    perMessage.push({ called: Boolean(call && !call.skipped), validPlan: Boolean(call?.plan), executed, route: r.reply.route ?? null,
-      ms: call?.ms ?? null, timedOut: Boolean(call && call.ms !== null && call.ms >= ctx.understandingTimeoutMs) });
+    const trace = r.reply.trace ?? null;
+    perMessage.push({ called: Boolean(call && !call.skipped), validPlan: Boolean(call?.plan),
+      executed: Boolean(r.reply.route),                    // a plan (model OR local layer) was executed
+      aiUsed: trace?.source === 'ai',                      // the MODEL's plan produced the answer
+      aiOutcome: trace?.ai ?? (call && !call.skipped ? 'unknown' : 'not-asked'),
+      source: trace?.source ?? 'engine', route: r.reply.route ?? null,
+      ms: call?.ms ?? null, timedOut: Boolean(call && call.ms !== null && call.ms >= Math.min(8000, ctx.understandingTimeoutMs)) });
   }
-  // a valid plan that was not used = the run did not measure the model (timeout or harness problem)
-  const invalidRun = perMessage.some((x) => x.validPlan && !x.executed);
+  // a VALID model plan that arrived but was not used because of the timeout = the run did not measure the model
+  // (slow model or harness problem): never counted as a model success
+  const invalidRun = perMessage.some((x) => x.validPlan && !x.aiUsed && (x.timedOut || x.aiOutcome === 'timeout' || x.aiOutcome === 'unknown'));
   const first = inst.calls[0];
   return { id: c.id, reply, perMessage, invalidRun, firstPlan: c.messages.length === 1 && first && !first.skipped ? first.plan : null, calls: inst.calls };
 }

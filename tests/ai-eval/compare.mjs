@@ -38,7 +38,7 @@ function view(reply) {
 }
 
 /** one engine over one case set; provider may be null (local). Records the plan the provider returned per message. */
-async function runSet(cases, provider, label, budget) {
+async function runSet(cases, provider, label, budget, localPlanner = null) {
   const rows = [];
   for (const c of cases) {
     let session = newSession(); let reply = null; const plans = []; let skipped = false; const t0 = performance.now();
@@ -48,7 +48,7 @@ async function runSet(cases, provider, label, budget) {
         if (budget && budget.left() <= 0) { skipped = true; return null; }
         const raw = await provider.understand(msg, o); plans.push(validatePlan(raw, msg)); return raw;
       } };
-      const r = await handleMessage(session, m, { products: PRODUCTS, knowledge: DEFAULT_KNOWLEDGE, ages: AGES, now: NOW, understanding: prov, understandingTimeoutMs: 9000 });
+      const r = await handleMessage(session, m, { products: PRODUCTS, knowledge: DEFAULT_KNOWLEDGE, ages: AGES, now: NOW, understanding: prov, localPlanner, understandingTimeoutMs: 9000 });
       session = r.session; reply = r.reply;
     }
     const ms = performance.now() - t0;
@@ -87,7 +87,8 @@ function summarize(label, rows, calls = []) {
 }
 
 async function engines() {
-  const out = [{ label: 'local engine', provider: null }, { label: 'local-rules parser (free)', provider: createLocalRulesProvider() }];
+  const out = [{ label: 'local engine', provider: null }, { label: 'local-rules parser (free)', provider: createLocalRulesProvider() },
+    { label: 'layered: local plan first (free)', provider: null, localPlanner: fakePlan }];
   const models = arg('--models', '@cf/meta/llama-4-scout-17b-16e-instruct,@cf/google/gemma-4-26b-a4b-it').split(',').filter(Boolean);
   if (args.includes('--mock-worker')) {
     // runner self-check: the trial Worker in-process, its "model" = the rule parser (no network)
@@ -127,7 +128,7 @@ for (const e of await engines()) {
   }
   for (const [set, cases] of Object.entries(SETS)) {
     const before = calls.length;
-    const rows = await runSet(cases, provider, e.label, budget);
+    const rows = await runSet(cases, provider, e.label, budget, e.localPlanner ?? null);
     results.push({ ...summarize(`${e.label} — ${set}`, rows, calls.slice(before)), set, engine: e.label, rows });
   }
 }

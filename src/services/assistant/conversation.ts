@@ -46,7 +46,9 @@ export interface AssistantReply {
   actions: AssistantAction[];
   engine: 'local' | 'ai+local' | 'understanding+local';
   /** why the understanding layer was asked (evaluation / diagnostics only) */
-  route?: 'compound' | 'low-confidence';
+  route?: 'compound' | 'low-confidence' | 'local-plan' | 'local-plan-fallback';
+  /** which layer produced the plan and what happened to the model call (diagnostics only, no text) */
+  trace?: UnderstandingTrace;
 }
 
 type Slot = 'recipient' | 'age';
@@ -105,6 +107,8 @@ export interface AssistantContext {
   /** optional understanding provider for COMPOUND messages (phase 1: a local fake only); any problem -> local engine */
   understanding?: UnderstandingProvider | null;
   understandingTimeoutMs?: number;
+  /** layer 1: a free local planner (the rule parser) — used before the model, and as its fallback */
+  localPlanner?: ((message: string) => unknown) | null;
 }
 
 export const RESULT_LIMIT = 4;
@@ -766,34 +770,117 @@ function lowConfidenceWorthAsking(raw: string, t: string): boolean {
   return redactForModel(raw).redactions === 0;
 }
 
-/** provider -> validated plan -> executed with the SAME answer code; null = let the local engine answer */
-async function understandTurn(session: AssistantSession, raw: string, t: string, ctx: AssistantContext): Promise<{ session: AssistantSession; reply: AssistantReply } | null> {
+// ------------------------------------------------------------------ layered understanding
+// Layer 1: the free LOCAL planner (ctx.localPlanner, the rule parser) — its plan is used WITHOUT any model call when it
+//          is COMPLETE (planCompleteness below: every request family the message names is in the plan, and every clause
+//          of the message is explained by at least one family).
+// Layer 2: the model (ctx.understanding) — only for a real gap (no local plan, or an incomplete one). Its plan is used
+//          only when valid AND it keeps every family the local plan already covered (an AI answer may add or refine,
+//          never drop what was reliably understood).
+// Fallback: model timeout / error / invalid / dropped -> the local plan if there is one (no second model call), else
+//          null -> the old local engine. So trying the model never makes the answer worse than the local plan.
+export type Family = ServiceId | 'dossier' | 'product' | InfoKind;
+
+/** request families the message itself names (deterministic regexes of the local engine) */
+export function messageFamilies(t: string): Set<Family> {
+  const f = new Set<Family>();
+  const T = ` ${t} `;
+  if (has(t, PRINT_RE) || has(t, PRINTED_RE) || SEND_FILE_RE.test(t)) f.add('print');
+  if (has(t, COPY_RE) || COPY_OF_RE.test(t)) f.add('copy');
+  if (has(t, LAMINATION_RE) && !GIFT_RE.test(t)) f.add('lamination');
+  if (has(t, BINDING_RE)) f.add('binding');
+  if (has(t, SCAN_RE) || SCAN2_RE.test(t)) f.add('scan');
+  const dossier = has(t, DOSSIER_RE) || DOSSIER_PHRASE_RE.test(t);
+  if (dossier) f.add('dossier');
+  if (GIFT_RE.test(T) || (!dossier && BUY_RE.test(T))) f.add('product');
+  for (const k of detectInfo(t)) f.add(k);
+  return f;
+}
+
+/** families a plan covers (print ⊇ photoPrint, copy ⊇ idCopy; delivery flags count as delivery) */
+export function planFamilies(plan: TurnPlan): Set<Family> {
+  const f = new Set<Family>();
+  for (const i of plan.intents) {
+    if (i.type === 'service') {
+      f.add(i.service === 'photoPrint' ? 'print' : i.service === 'idCopy' ? 'copy' : i.service);
+      if (i.wantsDelivery) f.add('delivery');
+      if (i.asksDiscount) f.add('discount');
+    } else if (i.type === 'dossier') { f.add('dossier'); if (i.asksDelivery) f.add('delivery'); }
+    else if (i.type === 'product') f.add('product');
+    else if (i.type === 'printDelivery') f.add('delivery');
+    else if (i.type === 'hours') f.add('hours');
+    else f.add(i.kind);
+  }
+  return f;
+}
+
+/**
+ * COMPLETE = (1) every family the message names is in the plan, and (2) every non-greeting clause of the raw message
+ * names at least one family (a clause the rules cannot read = a possible request the local plan does not know about).
+ */
+export function planCompleteness(plan: TurnPlan, raw: string, t: string): { complete: boolean; missing: Family[]; unexplainedClauses: number } {
+  const covered = planFamilies(plan);
+  const missing = [...messageFamilies(t)].filter((x) => !covered.has(x));
+  const clauses = raw.split(/[؟?،,؛;\n]+|\s(?=(?:وكمان|كمان|وبعدين|وبنفس الوقت|وايضا|وأيضا)\s)/u).map((c) => c.trim()).filter((c) => c && !GREETING_CLAUSE_RE.test(c));
+  const unexplainedClauses = clauses.filter((c) => messageFamilies(norm(c)).size === 0).length;
+  return { complete: missing.length === 0 && unexplainedClauses === 0, missing, unexplainedClauses };
+}
+
+type AiOutcome = 'used' | 'timeout' | 'error' | 'invalid' | 'drops-local' | 'not-asked';
+export interface UnderstandingTrace { source: 'ai' | 'local-plan' | 'none'; ai: AiOutcome; localComplete: boolean | null }
+
+/** ask the model once: plan | null with the outcome; only the message and the topic NAME are shared */
+async function askModel(session: AssistantSession, raw: string, ctx: AssistantContext): Promise<{ plan: TurnPlan | null; outcome: AiOutcome }> {
   const provider = ctx.understanding;
-  if (!provider) return null;
+  if (!provider) return { plan: null, outcome: 'not-asked' };
   const ac = new AbortController();
   const ms = Math.max(100, Math.min(8000, ctx.understandingTimeoutMs ?? 2500));
   let timer: ReturnType<typeof setTimeout> | undefined;
   let answer: unknown;
   try {
-    // only the message and the topic NAME in focus are shared — no earlier messages, names, phones or addresses
     answer = await Promise.race([
       provider.understand(raw, { context: { focus: session.focus }, signal: ac.signal }),
       new Promise<never>((_, reject) => { timer = setTimeout(() => { ac.abort(); reject(new Error('timeout')); }, ms); }),
     ]);
-  } catch {
-    return null;
+  } catch (e) {
+    return { plan: null, outcome: e instanceof Error && e.message === 'timeout' ? 'timeout' : 'error' };
   } finally {
     if (timer) clearTimeout(timer);
   }
-  // a valid plan is executed even with ONE intent: the router only asks for messages the local reading may split or
-  // misread («أبعث صور وتوصلوها»), and execution uses the same validated fields and the same answer code
   const plan = validatePlan(answer, raw);
-  if (!plan) return null;
-  try {
-    return await executePlan(structuredCloneSafe(session), plan, raw, t, ctx);
-  } catch {
-    return null;
+  return plan ? { plan, outcome: 'used' } : { plan: null, outcome: 'invalid' };
+}
+
+/** layer 1 local plan -> layer 2 model (only for a gap) -> local plan fallback; null = the old local engine answers */
+async function understandTurn(session: AssistantSession, raw: string, t: string, ctx: AssistantContext, aiRoute: 'compound' | 'low-confidence'):
+  Promise<{ session: AssistantSession; reply: AssistantReply } | null> {
+  let local: TurnPlan | null = null;
+  if (ctx.localPlanner) { try { local = validatePlan(ctx.localPlanner(raw), raw); } catch { local = null; } }
+  const comp = local ? planCompleteness(local, raw, t) : null;
+  const run = async (plan: TurnPlan, route: NonNullable<AssistantReply['route']>, trace: UnderstandingTrace) => {
+    try {
+      const done = await executePlan(structuredCloneSafe(session), plan, raw, t, ctx);
+      return done ? { session: done.session, reply: { ...done.reply, route, trace } } : null;
+    } catch { return null; }
+  };
+  if (local && comp!.complete) {
+    const done = await run(local, 'local-plan', { source: 'local-plan', ai: 'not-asked', localComplete: true });
+    if (done) return done;
   }
+  let outcome: AiOutcome = 'not-asked';
+  if (ctx.understanding) {
+    const ai = await askModel(session, raw, ctx);
+    outcome = ai.outcome;
+    if (ai.plan) {
+      const keeps = !local || [...planFamilies(local)].filter((x) => messageFamilies(t).has(x)).every((x) => planFamilies(ai.plan!).has(x));
+      if (keeps) {
+        const done = await run(ai.plan, aiRoute, { source: 'ai', ai: 'used', localComplete: comp ? comp.complete : null });
+        if (done) return done;
+      } else outcome = 'drops-local';
+    }
+  }
+  if (local) return run(local, 'local-plan-fallback', { source: 'local-plan', ai: outcome, localComplete: comp!.complete });
+  return null;
 }
 
 /** every intent answered by the existing deterministic code; one reply, one combined WhatsApp message */
@@ -860,7 +947,11 @@ async function executePlan(s: AssistantSession, plan: TurnPlan, raw: string, t: 
     const GREETING = 'مرحبا مكتبة دير شرف 👋';
     const bodies = wa.map((a) => decodeURIComponent(a.href.split('text=')[1] ?? '').split('\n').filter((l) => l && l !== GREETING).join('\n'));
     const uniq = [...new Set(bodies)];
-    let text = [GREETING, 'عندي أكثر من طلب:', ...uniq.map((b, n) => `${n + 1}) ${b}`)].join('\n');
+    // the customer's own words keep the details a plan has no field for («أغلف شهادة التخرج» = WHICH document);
+    // the customer sees and sends this message themselves
+    const own = raw.replace(/\s+/g, ' ').trim();
+    const ownLine = `طلبي كما كتبته: «${own.length > 160 ? `${own.slice(0, 159)}…` : own}»`;
+    let text = [GREETING, 'عندي أكثر من طلب:', ...uniq.map((b, n) => `${n + 1}) ${b}`), ownLine].join('\n');
     if (text.length > WA_MAX_TEXT) text = `${text.slice(0, WA_MAX_TEXT - 1)}…`;
     const label = wa.some((a) => a.label === 'إرسال الملف على واتساب') ? 'إرسال الملف على واتساب' : 'استفسار على واتساب';
     actions = [{ kind: 'whatsapp', label, href: waLink(k.store.whatsappIntl, text), primary: true }, ...other];
@@ -906,10 +997,10 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
   // 0) a compound message and an understanding provider: plan -> strict validation -> the same answer code.
   //    Any provider error, timeout, invalid / single-intent plan -> the local engine below answers as before.
   let understandingTried = false;
-  if (ctx.understanding && looksCompound(t, raw)) {
+  if ((ctx.understanding || ctx.localPlanner) && looksCompound(t, raw)) {
     understandingTried = true;
-    const done = await understandTurn(s, raw, t, ctx);
-    if (done) return { session: done.session, reply: { ...done.reply, route: 'compound' } };
+    const done = await understandTurn(s, raw, t, ctx, 'compound');
+    if (done) return done;
   }
 
   // 1) dossiers / school material
@@ -1018,11 +1109,11 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
     const r = await productReply(pc, ctx, raw, !continuing);
     // LOW CONFIDENCE: free words only (no product type, not a gift), nothing found, a new request — the local reading
     // is a guess. One understanding attempt; failure -> this same safe local «not found» answer.
-    if (ctx.understanding && !understandingTried && !continuing && !gift && !hasType(parsed) && r.products.length === 0
+    if ((ctx.understanding || ctx.localPlanner) && !understandingTried && !continuing && !gift && !hasType(parsed) && r.products.length === 0
       && lowConfidenceWorthAsking(raw, t)) {
       understandingTried = true;
-      const done = await understandTurn(beforeProduct, raw, t, ctx);
-      if (done) return { session: done.session, reply: { ...done.reply, route: 'low-confidence' } };
+      const done = await understandTurn(beforeProduct, raw, t, ctx, 'low-confidence');
+      if (done) return done;
     }
     return { session: s, reply: r };
   }
@@ -1030,9 +1121,9 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
   if (greet) return { session: s, reply: reply({ topic: 'greeting', text: `أهلا وسهلا بمكتبة دير شرف العلمية 🌷 كيف بقدر أساعدك؟`, question: { text: 'شو بتحب؟', options: [...START_OPTIONS] } }) };
   // LOW CONFIDENCE: the local engine read nothing it can answer. One understanding attempt (never twice per message);
   // a failed / invalid / timed-out plan -> the same safe «ما فهمت» answer below.
-  if (ctx.understanding && !understandingTried && lowConfidenceWorthAsking(raw, t)) {
-    const done = await understandTurn(s, raw, t, ctx);
-    if (done) return { session: done.session, reply: { ...done.reply, route: 'low-confidence' } };
+  if ((ctx.understanding || ctx.localPlanner) && !understandingTried && lowConfidenceWorthAsking(raw, t)) {
+    const done = await understandTurn(s, raw, t, ctx, 'low-confidence');
+    if (done) return done;
   }
   return { session: s, reply: reply({ topic: 'help', text: 'ما فهمت عليك منيح. بتقدر تسألني عن منتج أو هدية، أو طباعة وتصوير، أو دوسيات، أو التوصيل والدفع.',
     question: { text: 'شو بتحب؟', options: [...START_OPTIONS] }, actions: [wa(k, 'احكي مع المكتبة على واتساب', 'عندي سؤال:', [raw.slice(0, 200)], null, false)] }) };
