@@ -791,6 +791,9 @@ async function runWheelSuite() {
     // the browser's ID tokens go through the TEST re-signing proxy (the Worker refuses the emulator's unsigned tokens)
     VITE_WORKER_URL: `${URLS.mock}/ui`, VITE_ORDER_ADMIN_URL: `${URLS.mock}/ui`,
     VITE_WHEEL_MODE: E2E_WHEEL_MODE,
+    // this suite tests the Google-REQUIRED checkout (the Worker runs ORDER_SIGN_IN=google): opt in explicitly, since a
+    // guest checkout is now the site's default
+    VITE_ORDER_SIGN_IN: 'google',
   };
   const vite = spawn(process.execPath, [join(repoRoot, 'node_modules/vite/bin/vite.js'), '--port', String(PORTS.vite), '--strictPort', '--host', '127.0.0.1'], { cwd: repoRoot, env, stdio: ['ignore', 'pipe', 'pipe'] });
   vite.stdout.pipe(log);

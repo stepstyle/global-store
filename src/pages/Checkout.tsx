@@ -60,9 +60,12 @@ import { readCheckoutDraft, saveCheckoutDraft, clearCheckoutDraft, type Checkout
 import { currentGoogleUid, finishGoogleRedirect, googlePopup, googleRedirect } from '../services/googleAuth';
 import { metaEvents } from '../services/tracking';
 
-// Owner's rule: every order is confirmed by a Google account (signed in BEFORE sending; the Worker checks the signed
-// token itself once ORDER_SIGN_IN=google). VITE_ORDER_SIGN_IN=optional keeps the old guest checkout (tests / rollback).
-const ORDER_SIGN_IN_GOOGLE = String(import.meta.env.VITE_ORDER_SIGN_IN || 'google') !== 'optional';
+// Checkout sign-in (owner, 2026-11-30): a GUEST can buy — no Google account required (the Google step before sending
+// cost ad visitors the sale). The order Worker protects guest orders on its own: Turnstile (enforce), server-side prices,
+// the order ledger (one order per number, replays), stock reservation, rate limits, tracking key. Google sign-in stays
+// available as an explicit opt-in: VITE_ORDER_SIGN_IN=google (then the Worker should also run ORDER_SIGN_IN=google).
+// Customers who sign in on their own (Account page) still order under their verified account.
+const ORDER_SIGN_IN_GOOGLE = String(import.meta.env.VITE_ORDER_SIGN_IN || 'optional') === 'google';
 
 const { useNavigate } = ReactRouterDOM as any;
 
