@@ -70,6 +70,8 @@ interface ServiceCtx {
   fileType: 'pdf' | 'word' | 'image' | 'paper' | null;
   asked: ServiceSlot[];
   introduced: ServiceId | 'giftWrap' | null;
+  /** where the printed result should go (a governorate / city from a closed list; never a street or an address) */
+  destination?: string | null;
 }
 type DossierSlot = 'subject' | 'grade' | 'semester';
 interface DossierCtx {
@@ -81,6 +83,49 @@ interface DossierCtx {
   semester: string | null;
   asked: DossierSlot[];
   introduced: boolean;
+  /** the customer asked for this dossier to be delivered (+ where, closed list) — printed-material delivery, NOT store-order fees */
+  delivery?: boolean;
+  destination?: string | null;
+}
+
+// ------------------------------------------------------------------ delivery destination (closed list)
+// Governorates / main cities only: enough for the store to answer, never an address (a street or a neighbourhood is
+// not captured — the library asks for it on WhatsApp). Matched on normalized text, with «ل / ع / عال / على / لل / ب».
+const DESTINATIONS: [string, string][] = [
+  ['عمان', 'عمّان'], ['اربد', 'إربد'], ['الزرقا|زرقا', 'الزرقاء'], ['الرصيفه|رصيفه', 'الرصيفة'], ['السلط|سلط', 'السلط'],
+  ['مادبا|مأدبا', 'مادبا'], ['جرش', 'جرش'], ['عجلون', 'عجلون'], ['المفرق|مفرق', 'المفرق'], ['الكرك|كرك', 'الكرك'],
+  ['الطفيله|طفيله', 'الطفيلة'], ['معان', 'معان'], ['العقبه|عقبه', 'العقبة'], ['الرمثا|رمثا', 'الرمثا'], ['الاغوار|الشونه', 'الأغوار'],
+];
+const DEST_RES: [RegExp, string][] = DESTINATIONS.map(([alt, name]) => [new RegExp(`(?:^|\\s)(?:علي\\s+|علی\\s+|على\\s+|عال|عل|لل|ل|ع|بال|ب)?(?:${alt})(?=\\s|$)`, 'u'), name]);
+export function detectDestination(t: string): string | null {
+  for (const [re, name] of DEST_RES) if (re.test(t)) return name;
+  return null;
+}
+// what is left of a message once the destination and delivery / filler words are removed: empty = «just where to»
+const DELIVERY_FILLER = /(?:^|\s)(?:و|طيب|طب|بس|لو سمحت|الله يخليك|بدي|بدنا|ياها|ياه|ياهم|اياها|اياه|التوصيل|توصيل|توصيلها|توصيله|يكون|تكون|هي|هو|لعند|عند|البيت|للبيت|عالبيت|بالله)(?=\s|$)/gu;
+function onlyDestination(t: string): boolean {
+  let rest = ` ${t} `;
+  for (const [re] of DEST_RES) rest = rest.replace(re, ' ');
+  return rest.replace(DELIVERY_FILLER, ' ').trim() === '';
+}
+// the customer explicitly means an order of PRODUCTS from the online store (then the store's delivery policy applies)
+const STORE_ORDER_RE = /طلبات المتجر|طلب(?:يه|يتي)? (?:من )?(?:المتجر|الموقع)|المنتجات|مشترياتي|الاوردر|اوردر|طلبات الموقع|السله/u;
+/** «لإربد», «للزرقاء», «لعمّان» */
+const toPlace = (name: string) => (name.startsWith('ال') ? `لل${name.slice(2)}` : `ل${name}`);
+
+/**
+ * The dossier already in the session, when the new details do not contradict it (same subject / grade / term or not
+ * said). A different subject or grade = a new dossier request.
+ */
+function continueDossier(s: AssistantSession, slots: Partial<DossierCtx>): DossierCtx | null {
+  if (!s.dossier) return null;
+  // a different SUBJECT or GRADE is another dossier (never mixed into the previous one), in focus or not
+  const conflict = (['subject', 'grade'] as const).some((key) => slots[key] != null && s.dossier![key] != null && s.dossier![key] !== slots[key]);
+  if (conflict) return null;
+  if (s.focus === 'dossier') return s.dossier;
+  const same = (['kind', 'branch', 'semester', 'teacher'] as const)
+    .every((key) => slots[key] == null || s.dossier![key] == null || s.dossier![key] === slots[key]);
+  return same ? s.dossier : null;
 }
 export interface AssistantSession {
   /** the topic follow-up answers belong to (info questions do not change it) */
@@ -256,7 +301,7 @@ function serviceSummary(s: ServiceCtx, k: StoreKnowledge): string[] {
     const other = s.finishing.filter((f) => f !== s.kind);
     if (other.length) d.push(`وكمان: ${other.map((f) => k.services[f].nameAr).join('، ')}`);
   } else if (s.finishing.length) d.push(s.finishing.map((f) => (f === 'binding' ? 'مع تجليد' : 'مع تغليف')).join('، '));
-  if (s.fulfilment) d.push(s.fulfilment === 'delivery' ? 'بدي توصيل' : 'استلام من المكتبة');
+  if (s.fulfilment) d.push(s.fulfilment === 'delivery' ? (s.destination ? `بدي توصيل ${toPlace(s.destination)}` : 'بدي توصيل') : 'استلام من المكتبة');
   return d;
 }
 
@@ -542,7 +587,8 @@ function dossierReply(d: DossierCtx, ctx: AssistantContext): AssistantReply {
   const found = findDossierProducts(d, ctx.products);
   const what = [d.kind ?? 'دوسية', d.subject, d.grade, d.branch ? `فرع ${d.branch}` : null, d.semester, d.teacher ? `الأستاذ/ة ${d.teacher}` : null].filter(Boolean).join(' – ');
   const details = [d.kind ? `النوع: ${d.kind}` : null, d.subject ? `المادة: ${d.subject}` : null, d.grade ? `الصف: ${d.grade}` : null, d.branch ? `الفرع: ${d.branch}` : null,
-    d.semester ? `الفصل: ${d.semester}` : null, d.teacher ? `الأستاذ/ة: ${d.teacher}` : null].filter((x): x is string => Boolean(x));
+    d.semester ? `الفصل: ${d.semester}` : null, d.teacher ? `الأستاذ/ة: ${d.teacher}` : null,
+    d.delivery ? (d.destination ? `بدي توصيل ${toPlace(d.destination)}` : 'بدي توصيل') : null].filter((x): x is string => Boolean(x));
   const notes = d.introduced ? [] : ['بنبيع بس المواد اللي المكتبة مخوّلة تبيعها؛ ما منقدر نوعد بنسخ مواد محمية بحقوق نشر.'];
   if (found.length) {
     return reply({ topic: 'dossier', text: `هاي اللي لقيته على الموقع ويطابق «${what}»:`, products: found, notes,
@@ -910,26 +956,24 @@ async function executePlan(s: AssistantSession, plan: TurnPlan, raw: string, t: 
   for (const i of plan.intents) {
     if (i.type === 'service') {
       const sc: ServiceCtx = { kind: i.service, pages: i.pages ?? null, copies: i.copies ?? null, color: i.color ?? null, size: null, sides: i.sides ?? null,
-        finishing: [], fulfilment: i.wantsDelivery ? 'delivery' : null, fileType: i.fileType ?? null, asked: [], introduced: null };
+        finishing: [], fulfilment: i.wantsDelivery ? 'delivery' : null, fileType: i.fileType ?? null, asked: [], introduced: null,
+        destination: i.wantsDelivery ? detectDestination(t) : null };
       const r = serviceReply(sc, k, { deliveryAsked: Boolean(i.wantsDelivery), priceAsked: Boolean(i.asksPrice), readyAsked: Boolean(i.asksReadyTime), discountAsked: Boolean(i.asksDiscount) });
       sc.introduced = sc.kind; markAsked(sc, r);
       s.service = sc; s.focus = 'service';
       parts.push(r);
     } else if (i.type === 'dossier') {
-      const d: DossierCtx = { kind: null, subject: null, grade: null, branch: null, teacher: null, semester: null, asked: [], introduced: false };
-      Object.assign(d, stripUndef(parseDossierSlots(raw, t)));
-      if (i.subject) d.subject = i.subject;
-      if (i.grade) d.grade = i.grade;
-      if (i.semester) d.semester = i.semester;
+      const slots: Partial<DossierCtx> = { ...stripUndef(parseDossierSlots(raw, t)), ...(i.subject ? { subject: i.subject } : {}), ...(i.grade ? { grade: i.grade } : {}), ...(i.semester ? { semester: i.semester } : {}) };
+      // «طيب والدوسية بتوصلوها لإربد؟» after another topic: the SAME dossier (its subject / grade / term are kept)
+      const d: DossierCtx = continueDossier(s, slots) ?? { kind: null, subject: null, grade: null, branch: null, teacher: null, semester: null, asked: [], introduced: false };
+      Object.assign(d, slots);
       let r = dossierReply(d, ctx);
       if (i.asksDelivery) {
-        // the prepared WhatsApp message says the customer wants it delivered (fees / time are for the library to confirm)
-        const withDelivery = (a: AssistantAction): AssistantAction => (a.kind === 'whatsapp'
-          ? { ...a, href: waLink(k.store.whatsappIntl, `${decodeURIComponent(a.href.split('text=')[1] ?? '')}\n- بدي توصيل`) } : a);
-        // the delivery line goes before «احكيلي كمان تفصيلة…» so that sentence stays right above its question
-        const ask = 'احكيلي كمان تفصيلة عشان أجهزلك رسالة الاستفسار:';
-        const text = r.text.includes(ask) ? r.text.replace(ask, `${printDeliveryLine(k)}\n${ask}`) : `${r.text}\n${printDeliveryLine(k)}`;
-        r = { ...r, text, actions: r.actions.map(withDelivery) };
+        // delivery belongs to THIS dossier (kept in the session, so a later «التوصيل لإربد» continues it); the prepared
+        // WhatsApp message carries it; fees / time / area are for the library to confirm
+        d.delivery = true; d.destination = detectDestination(t) ?? d.destination ?? null;
+        r = dossierReply(d, ctx);
+        r = { ...r, text: `${r.text}\n${printDeliveryLine(k)}` };
       }
       d.introduced = true; if (r.question) d.asked.push((Object.keys(DOSSIER_Q) as DossierSlot[]).find((x) => DOSSIER_Q[x] === r.question) ?? 'subject');
       s.dossier = d; s.focus = 'dossier';
@@ -945,6 +989,10 @@ async function executePlan(s: AssistantSession, plan: TurnPlan, raw: string, t: 
       s.product = pc; s.focus = 'product';
     } else if (i.type === 'printDelivery') {
       if (!services.some((x) => x.wantsDelivery) && !dossierAsksDelivery) parts.push(reply({ topic: 'service', text: printDeliveryLine(k) }));
+      // the delivery belongs to the printed request of this message: remember it for the follow-ups («التوصيل لإربد»)
+      const dest = detectDestination(t);
+      if (s.focus === 'dossier' && s.dossier) { s.dossier.delivery = true; s.dossier.destination = dest ?? s.dossier.destination ?? null; }
+      if (s.focus === 'service' && s.service) { s.service.fulfilment = 'delivery'; s.service.destination = dest ?? s.service.destination ?? null; }
     } else if (i.type === 'hours') {
       parts.push(infoReply(['hours'], k, { text: t, now: ctx.now }));
     } else if (i.type === 'info') {
@@ -1029,13 +1077,48 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
     if (done) return done;
   }
 
+  // 0a) an explicit question about delivering STORE ORDERS (products): the store's approved delivery policy, as is
+  if (STORE_ORDER_RE.test(t) && detectInfo(t).includes('delivery')) return { session: s, reply: infoReply(['delivery'], k, { text: t, now: ctx.now }) };
+
+  // 0b) DELIVERY FOLLOW-UP of the printed request in focus (a dossier or a printing / copying / scanning / binding
+  //     service): «التوصيل لإربد», «عالزرقاء», «وقديش التوصيل؟», «بتوصلوها؟». It continues THAT request (its details +
+  //     the destination go into its WhatsApp message) and never uses the store's product-delivery fees or times. Only an
+  //     explicit store / products order («توصيل طلبات المتجر») switches to the store policy.
+  {
+    const fams = messageFamilies(t);
+    const dest = detectDestination(t);
+    const deliveryOnly = fams.has('delivery') && [...fams].every((f) => f === 'delivery' || f === 'discount');
+    const bareDestination = dest !== null && fams.size === 0 && onlyDestination(t);
+    if ((deliveryOnly || bareDestination) && !STORE_ORDER_RE.test(t)) {
+      if (s.focus === 'dossier' && s.dossier) {
+        const d = s.dossier;
+        d.delivery = true; d.destination = dest ?? d.destination ?? null;
+        const r = dossierReply({ ...d, introduced: true }, ctx);
+        const what = r.text.match(/«[^»]+»/)?.[0];
+        const where = d.destination ? ` ${toPlace(d.destination)}` : '';
+        const text = k.printDelivery === 'yes' && what ? `${printDeliveryLine(k)}\nضفت التوصيل${where} لرسالة ${what} على واتساب.` : `${printDeliveryLine(k)}\n${r.text}`;
+        if (r.question) d.asked.push((Object.keys(DOSSIER_Q) as DossierSlot[]).find((x) => DOSSIER_Q[x] === r.question) ?? 'subject');
+        return { session: s, reply: { ...r, text } };
+      }
+      if (s.focus === 'service' && s.service && s.service.kind !== 'giftWrap') {
+        s.service.fulfilment = 'delivery'; s.service.destination = dest ?? s.service.destination ?? null;
+        const r = serviceReply(s.service, k, { deliveryAsked: true, priceAsked: false });
+        markAsked(s.service, r);
+        return { session: s, reply: r };
+      }
+    }
+  }
+
   // 1) dossiers / school material
   const dossierWords = has(t, DOSSIER_RE) || DOSSIER_PHRASE_RE.test(t) || /^دوسيات وتوجيهي$/.test(t);
   if (dossierWords) {
-    const prev = s.focus === 'dossier' && s.dossier ? s.dossier : null;
-    const d: DossierCtx = prev ?? { kind: null, subject: null, grade: null, branch: null, teacher: null, semester: null, asked: [], introduced: false };
-    Object.assign(d, stripUndef(parseDossierSlots(raw, t)));
-    const r = dossierReply(d, ctx);
+    const slots = stripUndef(parseDossierSlots(raw, t));
+    // back to the dossier after another topic: the same dossier, unless the message names a different one
+    const d: DossierCtx = continueDossier(s, slots) ?? { kind: null, subject: null, grade: null, branch: null, teacher: null, semester: null, asked: [], introduced: false };
+    Object.assign(d, slots);
+    if (detectInfo(t).includes('delivery') && !STORE_ORDER_RE.test(t)) { d.delivery = true; d.destination = detectDestination(t) ?? d.destination ?? null; }
+    let r = dossierReply(d, ctx);
+    if (d.delivery && detectInfo(t).includes('delivery')) r = { ...r, text: `${r.text}\n${printDeliveryLine(k)}` };
     d.introduced = true; if (r.question) d.asked.push((Object.keys(DOSSIER_Q) as DossierSlot[]).find((x) => DOSSIER_Q[x] === r.question) ?? 'subject');
     s.dossier = d; s.focus = 'dossier';
     return { session: s, reply: r };
@@ -1055,6 +1138,7 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
     const sc: ServiceCtx = sameKind && prev ? prev : { kind: null, pages: null, copies: null, color: null, size: null, sides: null, finishing: [], fulfilment: null, fileType: null, asked: [], introduced: null };
     sc.kind = kind;
     Object.assign(sc, stripUndef(parseServiceSlots(t, null)));
+    if (info.includes('delivery') && !STORE_ORDER_RE.test(t)) { sc.fulfilment = 'delivery'; sc.destination = detectDestination(t) ?? sc.destination ?? null; }
     if (kind === 'print' || kind === 'photoPrint') sc.finishing = sc.finishing.filter(Boolean);
     const r = serviceReply(sc, k, { deliveryAsked: info.includes('delivery'), priceAsked, readyAsked, discountAsked });
     sc.introduced = sc.kind; markAsked(sc, r);
