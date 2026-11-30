@@ -29,14 +29,16 @@ const AI_URL = BACKEND_ENABLED ? String(import.meta.env.VITE_AI_INTENT_URL || ''
 let provider: ReturnType<typeof createRemoteIntentProvider> | null = null;
 try { provider = AI_URL ? createRemoteIntentProvider({ endpoint: AI_URL }) : null; } catch { provider = null; }
 
-// Understanding layer for compound messages: the free rule-based parser ("local-rules", no network, no model), ONLY in
-// a local / test build that asks for it (VITE_ASSISTANT_UNDERSTANDING=fake or local-rules). Never in production until
-// the owner approves it. No real AI is wired into the site. Without it the assistant behaves as before.
+// Understanding layer 1 for compound / unclear messages: the free rule-based LOCAL PLANNER (no network, no model, no
+// cost), ONLY in a local preview build that asks for it (VITE_ASSISTANT_UNDERSTANDING=local-planner; the older values
+// «fake» / «local-rules» mean the same). Never in production until the owner approves it. No AI model is wired into the
+// site (no understanding provider at all). Without the flag the assistant behaves exactly as before.
 const UNDERSTANDING_MODE = import.meta.env.VITE_ASSISTANT_UNDERSTANDING;
-const UNDERSTANDING_LOCAL = !IS_LIVE && (UNDERSTANDING_MODE === 'fake' || UNDERSTANDING_MODE === 'local-rules');
-let understanding: UnderstandingProvider | null = null;
-if (UNDERSTANDING_LOCAL) {
-  void import('../services/assistant/understandingFake.ts').then((m) => { understanding = m.createLocalRulesProvider(); }).catch(() => { understanding = null; });
+const LOCAL_PLANNER_ON = !IS_LIVE && (UNDERSTANDING_MODE === 'local-planner' || UNDERSTANDING_MODE === 'local-rules' || UNDERSTANDING_MODE === 'fake');
+const understanding: UnderstandingProvider | null = null;
+let localPlanner: ((message: string) => unknown) | null = null;
+if (LOCAL_PLANNER_ON) {
+  void import('../services/assistant/localPlanner.ts').then((m) => { localPlanner = m.planLocally; }).catch(() => { localPlanner = null; });
 }
 
 // pages where a floating button would cover the page's own primary actions (checkout, cart, login, dashboard, the
@@ -163,7 +165,7 @@ const ShopAssistant: React.FC = () => {
     setTurns((t) => [...t, { id: ++seq.current, role: 'user', text: q }]);
     setBusy(true);
     try {
-      const { session: next, reply } = await handleMessage(session.current, q, { products: list, knowledge, ages: PRODUCT_AGES, provider, understanding });
+      const { session: next, reply } = await handleMessage(session.current, q, { products: list, knowledge, ages: PRODUCT_AGES, provider, understanding, localPlanner });
       session.current = next;
       setTurns((t) => [...t, { id: ++seq.current, role: 'assistant', text: reply.text, reply }]);
     } catch {

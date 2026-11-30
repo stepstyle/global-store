@@ -357,6 +357,16 @@ function productWaDetails(i: DiscoveryIntent, gift: boolean): string[] {
 const reply = (r: Partial<AssistantReply> & Pick<AssistantReply, 'topic' | 'text'>): AssistantReply =>
   ({ notes: [], products: [], question: null, actions: [], engine: 'local', ...r });
 
+/**
+ * The customer's own words for a prepared WhatsApp message, WITHOUT personal data: phone / ID / card numbers, IBAN,
+ * e-mails, links, addresses and names (redactForModel) become «…». Best effort (pattern based) — the customer still sees
+ * the whole message in WhatsApp and decides to send it; nothing is sent automatically.
+ */
+export function ownWordsForWhatsApp(raw: string, max: number): string {
+  const t = redactForModel(raw).text.replace(/\[(?:email|link|number|id|name|address)\]/g, '…').replace(/(?:…\s*){2,}/g, '… ').replace(/\s+/g, ' ').trim();
+  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+}
+
 function wa(k: StoreKnowledge, label: string, subject: string, details: string[] = [], footer: string | null = null, primary = true): AssistantAction {
   return { kind: 'whatsapp', label, href: waLink(k.store.whatsappIntl, waText(subject, details, footer)), primary };
 }
@@ -651,7 +661,7 @@ async function productReply(pc: ProductCtx, ctx: AssistantContext, rawText: stri
   const waDetails = productWaDetails(intent, pc.gift);
   if (results.length) {
     const actions: AssistantAction[] = [{ kind: 'link', label: 'تسوّق الآن', href: shopHref(intent) }];
-    if (resp.suggestWhatsApp) actions.push(wa(k, 'اسأل المكتبة على واتساب', 'بدي مساعدة باختيار:', waDetails.length ? waDetails : [rawText], null, false));
+    if (resp.suggestWhatsApp) actions.push(wa(k, 'اسأل المكتبة على واتساب', 'بدي مساعدة باختيار:', waDetails.length ? waDetails : [ownWordsForWhatsApp(rawText, 200)], null, false));
     const prefix = pc.gift && i.recipient ? `هدايا ${RECIPIENT_AR[i.recipient]}: ` : '';
     return reply({ topic: 'product', text: `${prefix}${resp.message}`, products: results.map(toShown), question: resp.clarification ? { text: resp.clarification.question, options: resp.clarification.options } : null, actions, engine,
       notes: pc.gift && !i.budget ? ['إذا عندك ميزانية معيّنة احكيلي وبضبطلك الاقتراحات.'] : [] });
@@ -663,14 +673,14 @@ async function productReply(pc: ProductCtx, ctx: AssistantContext, rawText: stri
     // «هاي كم اقتراح» with nothing shown
     if (resp.status === 'ok') text = `ما لقيت إشي مناسب كهدية${intent.budget?.max != null ? ` ضمن ${dinars(intent.budget.max)}` : ''} من المتوفر هلّق. احكيلي شو نوع الهدية اللي ببالك وبدوّرلك:`;
     return reply({ topic: 'product', text, question: { text: resp.clarification.question, options: resp.clarification.options }, engine,
-      actions: [wa(k, 'اسأل المكتبة على واتساب', 'بدي اقتراح هدية:', waDetails.length ? waDetails : [rawText.trim().slice(0, 120)], null, false)] });
+      actions: [wa(k, 'اسأل المكتبة على واتساب', 'بدي اقتراح هدية:', waDetails.length ? waDetails : [ownWordsForWhatsApp(rawText, 120)], null, false)] });
   }
   if (intent.age && (kid || intent.categories.includes('Games') || pc.gift)) {
     text = `ما عندي لسا لعبة أو هدية عمرها المناسب مؤكد من بيانات العبوة لعمر ${formatAge(intent.age.min, intent.age.max)}${intent.budget?.max != null ? ` وضمن ${dinars(intent.budget.max)}` : ''}، وما بحب أخمّن بموضوع يخص الأمان. المكتبة بتقترح عليك من المحل.`;
   } else if (!hasType(intent) && intent.keywords.length) {
     text = `ما لقيت «${askedThing(rawText)}» بين منتجات الموقع المتوفرة هلّق.`;
   }
-  const actions: AssistantAction[] = [wa(k, 'اسأل المكتبة على واتساب', pc.gift ? 'بدي اقتراح هدية:' : 'بدي أستفسر عن توفر:', waDetails.length ? waDetails : [rawText.trim().slice(0, 120)])];
+  const actions: AssistantAction[] = [wa(k, 'اسأل المكتبة على واتساب', pc.gift ? 'بدي اقتراح هدية:' : 'بدي أستفسر عن توفر:', waDetails.length ? waDetails : [ownWordsForWhatsApp(rawText, 120)])];
   if (intent.age || pc.gift) actions.push({ kind: 'link', label: 'تصفّح الألعاب', href: '/shop?category=Games' });
   return reply({ topic: 'product', text, actions, engine });
 }
@@ -949,8 +959,7 @@ async function executePlan(s: AssistantSession, plan: TurnPlan, raw: string, t: 
     const uniq = [...new Set(bodies)];
     // the customer's own words keep the details a plan has no field for («أغلف شهادة التخرج» = WHICH document);
     // the customer sees and sends this message themselves
-    const own = raw.replace(/\s+/g, ' ').trim();
-    const ownLine = `طلبي كما كتبته: «${own.length > 160 ? `${own.slice(0, 159)}…` : own}»`;
+    const ownLine = `طلبي كما كتبته: «${ownWordsForWhatsApp(raw, 160)}»`;
     let text = [GREETING, 'عندي أكثر من طلب:', ...uniq.map((b, n) => `${n + 1}) ${b}`), ownLine].join('\n');
     if (text.length > WA_MAX_TEXT) text = `${text.slice(0, WA_MAX_TEXT - 1)}…`;
     const label = wa.some((a) => a.label === 'إرسال الملف على واتساب') ? 'إرسال الملف على واتساب' : 'استفسار على واتساب';
@@ -1126,7 +1135,7 @@ export async function handleMessage(session: AssistantSession, rawInput: string,
     if (done) return done;
   }
   return { session: s, reply: reply({ topic: 'help', text: 'ما فهمت عليك منيح. بتقدر تسألني عن منتج أو هدية، أو طباعة وتصوير، أو دوسيات، أو التوصيل والدفع.',
-    question: { text: 'شو بتحب؟', options: [...START_OPTIONS] }, actions: [wa(k, 'احكي مع المكتبة على واتساب', 'عندي سؤال:', [raw.slice(0, 200)], null, false)] }) };
+    question: { text: 'شو بتحب؟', options: [...START_OPTIONS] }, actions: [wa(k, 'احكي مع المكتبة على واتساب', 'عندي سؤال:', [ownWordsForWhatsApp(raw, 200)], null, false)] }) };
 }
 
 function matchFaq(t: string, k: StoreKnowledge): string | null {
