@@ -111,6 +111,16 @@ export class TrialQuota {
   }
 }
 
+/**
+ * Per-model input options, only fields the model's published schema accepts (checked with `wrangler ai models schema`,
+ * 2026-12-01). Gemma 4 reasons by default (chat_template_kwargs.enable_thinking = true): thinking tokens are billed as
+ * output and can use up max_tokens before the JSON — switched off. Llama 4 Scout has no such field.
+ */
+export function modelOptions(model) {
+  if (model.startsWith('@cf/google/gemma-4')) return { chat_template_kwargs: { enable_thinking: false } };
+  return {};
+}
+
 /** ask the quota object; ANY problem -> { ok: false } (fail closed: no model call) */
 async function quota(env, path, payload) {
   try {
@@ -175,6 +185,7 @@ async function handle(request, env, now) {
       max_tokens: 400,
       temperature: 0,
       response_format: { type: 'json_schema', json_schema: PLAN_JSON_SCHEMA },
+      ...modelOptions(model),
     });
     out = await Promise.race([run, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), cfg.timeoutMs))]);
   } catch (e) {

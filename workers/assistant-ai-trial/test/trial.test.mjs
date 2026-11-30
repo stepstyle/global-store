@@ -170,6 +170,15 @@ test('safety does not rely on JSON mode: injected fields / invented values -> pl
   }
 });
 
+test('Gemma 4: reasoning switched off (thinking tokens would cost Neurons and eat max_tokens); Scout: no extra field', async () => {
+  const { env: e, calls } = env();
+  await call(e, { message: MSG, model: '@cf/google/gemma-4-26b-a4b-it' });
+  await call(e, { message: `${MSG} 2`, model: M });
+  assert.deepEqual(calls[0].input.chat_template_kwargs, { enable_thinking: false });
+  assert.equal(calls[1].input.chat_template_kwargs, undefined);
+  for (const c of calls) { assert.equal(c.input.max_tokens, 400); assert.equal(c.input.response_format.type, 'json_schema'); }
+});
+
 test('JSON wrapped in text / <think> blocks / OpenAI-style choices is extracted, then validated', () => {
   assert.deepEqual(extractJson('<think>hmm</think> {"intents":[{"type":"printDelivery"}]}'), { intents: [{ type: 'printDelivery' }] });
   assert.deepEqual(extractJson({ choices: [{ message: { content: '```json\n{"intents":[]}\n```' } }] }), { intents: [] });
