@@ -30,11 +30,12 @@ let provider: ReturnType<typeof createRemoteIntentProvider> | null = null;
 try { provider = AI_URL ? createRemoteIntentProvider({ endpoint: AI_URL }) : null; } catch { provider = null; }
 
 // Understanding layer 1 for compound / unclear messages: the free rule-based LOCAL PLANNER (no network, no model, no
-// cost), ONLY in a local preview build that asks for it (VITE_ASSISTANT_UNDERSTANDING=local-planner; the older values
-// «fake» / «local-rules» mean the same). Never in production until the owner approves it. No AI model is wired into the
-// site (no understanding provider at all). Without the flag the assistant behaves exactly as before.
-const UNDERSTANDING_MODE = import.meta.env.VITE_ASSISTANT_UNDERSTANDING;
-const LOCAL_PLANNER_ON = !IS_LIVE && (UNDERSTANDING_MODE === 'local-planner' || UNDERSTANDING_MODE === 'local-rules' || UNDERSTANDING_MODE === 'fake');
+// cost) — ON by default in every build, production included (owner approved the assistant for the launch, 2026-12-01;
+// it is the version the owner reviewed in the preview). VITE_ASSISTANT_UNDERSTANDING=off switches it off (rollback
+// without a code change). No AI model is wired into the site (no understanding provider at all).
+const UNDERSTANDING_MODE = String(import.meta.env.VITE_ASSISTANT_UNDERSTANDING || '').trim();
+const LOCAL_PLANNER_ON = UNDERSTANDING_MODE !== 'off';
+void IS_LIVE;
 const understanding: UnderstandingProvider | null = null;
 let localPlanner: ((message: string) => unknown) | null = null;
 if (LOCAL_PLANNER_ON) {

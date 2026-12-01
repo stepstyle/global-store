@@ -1,7 +1,7 @@
 // src/components/Footer.tsx
 import React, { useCallback, useMemo, useState } from 'react';
 import * as ReactRouterDOM from 'react-router-dom';
-import { Facebook, Instagram, Twitter, Mail, MapPin, MessageCircle } from 'lucide-react';
+import { Facebook, Instagram, Twitter, MapPin, MessageCircle } from 'lucide-react';
 import Button from './Button';
 import { useCart } from '../App';
 import { STORE_PHONE_LOCAL, STORE_TEL_URL, STORE_WHATSAPP_URL } from '../config/contact';
@@ -65,7 +65,6 @@ const Footer: React.FC = () => {
     paymentEn: 'Payment: Cash or CliQ transfer',
     phoneDisplay: STORE_PHONE_LOCAL,
     phoneTel: STORE_TEL_URL,
-    email: 'support@deirsharaf.com',
     social: {
       whatsapp: STORE_WHATSAPP_URL,
       facebook: 'https://www.facebook.com/maktabatdayrsharafaleilmia/',
@@ -223,11 +222,8 @@ const Footer: React.FC = () => {
               <span>📞</span>
               <span dir="ltr" className="font-semibold tracking-wider">{STORE_INFO.phoneDisplay}</span>
             </a>
-
-            <a href={`mailto:${STORE_INFO.email}`} className="flex items-center gap-1.5 hover:text-ink-200 transition-colors" aria-label="Email support">
-              <Mail size={14} />
-              <span>{STORE_INFO.email}</span>
-            </a>
+            {/* no e-mail address shown: support@deirsharaf.com (the old one) is on a domain that does not exist, and the
+                owner has not confirmed another address yet — phone and WhatsApp are the contact channels */}
           </div>
         </div>
       </div>
