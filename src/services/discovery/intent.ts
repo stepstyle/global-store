@@ -191,10 +191,12 @@ function takePhrases<T>(text: string, terms: readonly ({ phrase: string } & T)[]
   const original = tokenize(text);
   let raw = pad(text);
   let stripped = pad(tokenize(text).map(stripArabicPrefix).join(' '));
+  // the conjunction before a definite word ("دفاتر والوان" -> "الوان"): stripArabicPrefix drops the whole "وال"
+  let conj = pad(tokenize(text).map((w) => (/^وال./u.test(w) ? w.slice(1) : w)).join(' '));
   for (const t of terms) {
     const needle = pad(t.phrase);
-    for (const which of ['raw', 'stripped'] as const) {
-      const hay = which === 'raw' ? raw : stripped;
+    for (const which of ['raw', 'stripped', 'conj'] as const) {
+      const hay = which === 'raw' ? raw : which === 'stripped' ? stripped : conj;
       const i = hay.indexOf(needle);
       if (i < 0) continue;
       // blank the matched tokens in both views (token positions are aligned)
@@ -204,6 +206,7 @@ function takePhrases<T>(text: string, terms: readonly ({ phrase: string } & T)[]
       const blank = (s: string) => { const tk = s.trim().split(' '); for (let k = startTok; k < startTok + n && k < tk.length; k++) tk[k] = '_'; return pad(tk.join(' ')); };
       raw = blank(raw);
       stripped = blank(stripped);
+      conj = blank(conj);
       break;
     }
   }
