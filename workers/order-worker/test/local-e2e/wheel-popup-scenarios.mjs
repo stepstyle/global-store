@@ -11,9 +11,9 @@
 //         (reopened popup: the result box only), the prize kept (checkout); animation frames measured
 //   WU15  "حظ أوفر" -> a kind window, no word of a prize, "متابعة التسوق" (phone + desktop)
 //   WU16  the visitor of an AD: straight onto a product (utm / fbclid, Facebook / Instagram in-app browser), empty
-//         storage -> the popup by itself, READY to spin, from the early check of the page (ONE request); a visitor who
-//         saw the previous campaign gets the NEW one (same prizes, new start) once; the same campaign paused and
-//         resumed does not reopen it; web storage REFUSED -> the page works and the popup opens once, not on every page
+//         storage -> the popup by itself, READY to spin, from the early check of the page (ONE request); the same
+//         campaign paused and resumed does not reopen it; ended, then a NEW one with the same prizes (new start) -> once;
+//         paused and resumed with changed terms -> once; web storage REFUSED -> the page works, the popup opens once
 import assert from 'node:assert/strict';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -345,7 +345,13 @@ export function buildPopupScenarios(h) {
       await go(t, '#/product/p-simple');
       await sleep(3_000);
       assert.equal(await t.evaluate(popup), false, 'the same campaign resumed: not again');
-      // …and a NEW campaign with the SAME prizes (a new start date) -> once
+      // …the campaign ENDS (this visitor sees it over), then a NEW campaign with the SAME prizes (a new start date) -> once.
+      // The deployed Worker (d6cdba21) names no campaign in /wheel/public, so "over" is what tells the browser a new one
+      // may open; a pause (above) is not
+      await ctx.setCampaign(PRIZES, { endsAt: '2026-01-15T00:00:00Z' });
+      await go(t, '#/shop');
+      await sleep(2_500);
+      assert.equal(await t.evaluate(popup), false, 'ended: nothing');
       await ctx.setCampaign(PRIZES, { startsAt: '2026-02-01T00:00:00Z' });
       await go(t, '#/product/p-simple', AD);
       await t.waitFor(ready, 15_000, 'a new campaign with the same prizes opens it once');
@@ -353,6 +359,14 @@ export function buildPopupScenarios(h) {
       await go(t, '#/');
       await sleep(2_500);
       assert.equal(await t.evaluate(popup), false, 'and only once');
+      // paused, then switched back on with CHANGED terms (a different campaign for the visitor) -> once
+      await ctx.setCampaign(PRIZES, { startsAt: '2026-02-01T00:00:00Z', active: false });
+      await go(t, '#/shop');
+      await sleep(2_500);
+      await ctx.setCampaign(PRIZES, { startsAt: '2026-02-01T00:00:00Z', terms: 'شروط تجريبية معدّلة — اختبار محلي فقط.' });
+      await go(t, '#/product/p-simple');
+      await t.waitFor(ready, 15_000, 'paused then resumed with changed terms: opens once');
+      await closePopup(t);
       // web storage refused (cookies / site data blocked): the page works, the popup opens ONCE in this visit
       const t2 = await ctx.openTab();
       try {

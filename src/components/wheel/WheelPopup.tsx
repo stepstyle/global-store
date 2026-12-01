@@ -18,7 +18,7 @@ import * as ReactRouterDOM from 'react-router-dom';
 import { useCart } from '../../App';
 import type { SubmitDeps } from '../../services/orderSubmit';
 import { BACKEND_ENABLED } from '../../config/deployEnv';
-import { fetchWheelPublic, takePrefetchedWheelPublic, campaignFingerprint, markPopupSeenFor, popupSeenFor, forgetPopupSeen, isQuietPath, type WheelPublic } from '../../services/wheel';
+import { fetchWheelPublic, takePrefetchedWheelPublic, campaignFingerprint, markPopupSeenFor, popupSeenFor, forgetPopupSeen, campaignOverForPopup, isQuietPath, type WheelPublic } from '../../services/wheel';
 import WheelExperience from './WheelExperience';
 
 const { useLocation } = ReactRouterDOM as any;
@@ -66,9 +66,9 @@ export default function WheelPopup() {
       if (stop) return;
       if (p.kind === 'ok') {
         const ok = p.value.campaign === 'open' && p.value.slots.length >= 2;
-        // the campaign is closed (ended / stopped / not started): the NEXT campaign may open by itself again, even with
-        // the same prizes (an older Worker sends no campaign id to tell them apart)
-        if (p.value.campaign !== 'open' && !p.value.campaignId) forgetPopupSeen();
+        // the campaign is OVER (ended / not started / none): the NEXT campaign may open by itself again, even with the
+        // same prizes (an older Worker sends no campaign id to tell them apart). A pause keeps the flag (WU16)
+        if (campaignOverForPopup(p.value)) forgetPopupSeen();
         setPub(ok ? p.value : null);
         setAvailable(ok);
         return;

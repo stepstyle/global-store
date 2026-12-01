@@ -445,7 +445,16 @@ export function markPopupSeenFor(fp: string): void {
   popupSeenMemory = fp;
   try { localStorage.setItem(POPUP_CAMPAIGN_KEY, fp); } catch { /* ignore: the memory copy is kept */ }
 }
-/** this browser saw the campaign closed (ended / stopped / not started): the next campaign may open by itself again */
+// The closed answers after which the NEXT campaign may open by itself again (older Worker, no campaign id): ENDED,
+// NOT STARTED (a new one is scheduled) or none at all. A PAUSE (CAMPAIGN_CLOSED = switched off by the owner) is NOT one:
+// the same campaign switched back on must not reopen for every visitor who already saw it (WU16). Limitation without a
+// campaign id: a campaign restarted with the very same prizes / terms / minimum and never seen over by this browser
+// does not reopen for it — any change to prizes, terms or minimum does.
+const CAMPAIGN_OVER = new Set(['CAMPAIGN_ENDED', 'CAMPAIGN_NOT_STARTED', 'CAMPAIGN_INVALID']);
+export function campaignOverForPopup(p: Pick<WheelPublic, 'campaign'> & Partial<Pick<WheelPublic, 'campaignId'>>): boolean {
+  return !p.campaignId && CAMPAIGN_OVER.has(p.campaign);
+}
+/** this browser saw the campaign over (ended / not started / none): the next campaign may open by itself again */
 export function forgetPopupSeen(): void {
   popupSeenMemory = null;
   try { localStorage.removeItem(POPUP_CAMPAIGN_KEY); } catch { /* ignore */ }

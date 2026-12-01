@@ -2,7 +2,14 @@
 //   node --test tests/unit/wheelPopupRules.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isQuietPath, campaignFingerprint, targetRotation, segmentAt } from '../../src/services/wheel.ts';
+import { isQuietPath, campaignFingerprint, campaignOverForPopup, targetRotation, segmentAt } from '../../src/services/wheel.ts';
+
+test('WU16: only a campaign that is OVER lets the next one open by itself again — a pause keeps "already seen"', () => {
+  for (const c of ['CAMPAIGN_ENDED', 'CAMPAIGN_NOT_STARTED', 'CAMPAIGN_INVALID']) assert.equal(campaignOverForPopup({ campaign: c }), true, c);
+  for (const c of ['CAMPAIGN_CLOSED', 'open', '', 'SOMETHING_NEW']) assert.equal(campaignOverForPopup({ campaign: c }), false, c);
+  // a Worker that names the campaign tells a new one by its id: nothing to forget
+  assert.equal(campaignOverForPopup({ campaign: 'CAMPAIGN_ENDED', campaignId: 'c2' }), false);
+});
 
 test('the popup never opens by itself over the order flow, sign-in, admin, confirmation or the wheel page', () => {
   for (const p of ['/checkout', '/checkout/step', '/admin', '/admin/orders', '/login', '/order-success/ORD-1', '/wheel']) assert.equal(isQuietPath(p), true, p);
