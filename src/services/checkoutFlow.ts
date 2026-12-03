@@ -694,6 +694,10 @@ export function messageFor(r: CheckoutResult): UiMessage | null {
       if (r.code === 'WHEEL_PRIZE_EXPIRED') {
         return { tone: 'error', showOrderId: false, actions: ['fix_form'], titleAr: 'انتهت صلاحية الجائزة', titleEn: 'The prize has expired', bodyAr: 'انتهت مدة الجائزة (60 دقيقة من لحظة اللفة) قبل تأكيد الطلب، فلم تعد قابلة للاستخدام. لم يُنشأ أي طلب. أكّد الطلب مرة أخرى وسيُرسل بدونها.', bodyEn: 'The prize window (60 minutes from the spin) ended before the order was confirmed, so it can no longer be used. No order was created. Confirm again and the order is sent without it.' };
       }
+      // guest order: the delivery number already used this campaign's opening prize (one per number)
+      if (r.code === 'WHEEL_PHONE_USED') {
+        return { tone: 'error', showOrderId: false, actions: ['fix_form'], titleAr: 'هذا الرقم استخدم جائزة الحملة', titleEn: 'This number already used the campaign prize', bodyAr: 'جائزة الدولاب الافتتاحية واحدة لكل رقم هاتف خلال الحملة، وهذا الرقم استخدمها من قبل. لم يُنشأ أي طلب. أكّد الطلب مرة أخرى وسيُرسل بدون الجائزة.', bodyEn: 'The opening wheel prize is one per phone number during the campaign, and this number already used it. No order was created. Confirm again and the order is sent without the prize.' };
+      }
       if (typeof r.code === 'string' && r.code.startsWith('WHEEL_') || typeof r.code === 'string' && r.code.startsWith('CAMPAIGN_')) {
         return { tone: 'error', showOrderId: false, actions: ['fix_form'], titleAr: 'تعذّر إرفاق الهدية', titleEn: 'The gift could not be attached', bodyAr: 'الهدية غير متاحة لهذا الطلب (استُخدمت أو انتهت الحملة أو نفدت). أزل الهدية ثم أكّد الطلب. لم يُنشأ أي طلب.', bodyEn: 'The gift is not available for this order (used, campaign ended or out of stock). Remove the gift and confirm again. No order was created.' };
       }

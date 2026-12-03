@@ -49,7 +49,7 @@ import { liveCartLine } from '../services/priceDisplay';
 import { cartSuggestions } from '../services/recommendations';
 import { BACKEND_ENABLED } from '../config/deployEnv';
 import {
-  WHEEL_ENABLED, WHEEL_SPIN_ID_RE, chosenPrize, choosePrize, fetchWheelState, prizeEffect, prizeText, usablePrize,
+  WHEEL_ENABLED, WHEEL_SPIN_ID_RE, chosenPrize, choosePrize, guestTicket, fetchWheelState, prizeEffect, prizeText, usablePrize,
   claimGuestResult, fetchGuestResult, guestAsSpin, prizeExpired, DEFAULT_HOLD_MINUTES, isSecondOrder, prizeWaiting, SECOND_ORDER_HOURS,
   type WheelSpin, type WheelState,
 } from '../services/wheel';
@@ -65,7 +65,7 @@ import { metaEvents } from '../services/tracking';
 // the order ledger (one order per number, replays), stock reservation, rate limits, tracking key. Google sign-in stays
 // available as an explicit opt-in: VITE_ORDER_SIGN_IN=google (then the Worker should also run ORDER_SIGN_IN=google).
 // Customers who sign in on their own (Account page) still order under their verified account.
-const ORDER_SIGN_IN_GOOGLE = String(import.meta.env.VITE_ORDER_SIGN_IN || 'optional') === 'google';
+import { ORDER_SIGN_IN_GOOGLE } from '../config/orderSignIn';
 
 const { useNavigate } = ReactRouterDOM as any;
 
@@ -290,6 +290,9 @@ const Checkout: React.FC = () => {
   const fmtWhen = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString(isAR ? 'ar-JO' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
   const prizeIsGuest = !!wheelPrize && !wheelPrize.spinId;
   const wheelAttachRef = useRef<string | null>(null); // the spin id sent with the order (only when the prize applies)
+  // guest checkout: the browser's wheel ticket sent with a GUEST order whose prize applies (the Worker redeems it for
+  // the delivery phone and re-checks everything); never with an account order
+  const wheelGuestTicketRef = useRef<string | null>(null);
   // Google sign-in at "confirm order" (owner's rule)
   const [googleIssue, setGoogleIssue] = useState<GoogleOutcome | null>(null);
   const [googleBusy, setGoogleBusy] = useState(false);
@@ -302,7 +305,7 @@ const Checkout: React.FC = () => {
       // Worker URL orderSubmit refuses to send. local-test: the loopback Worker validated by firebase-env-guard.
       workerUrl: BACKEND_ENABLED ? String(import.meta.env.VITE_WORKER_URL || '') : '',
       ...(TURNSTILE_SITE_KEY ? { getTurnstileToken: () => turnstileTokenRef.current() } : {}),
-      ...(WHEEL_ENABLED ? { getWheelSpinId: () => wheelAttachRef.current } : {}),
+      ...(WHEEL_ENABLED ? { getWheelSpinId: () => wheelAttachRef.current, getWheelGuestTicket: () => wheelGuestTicketRef.current } : {}),
       // Firebase ID token of the signed-in customer (refreshed on request after a 401); null for guests
       getAuthToken: async (forceRefresh: boolean) => {
         const current = getFirebaseAuth()?.currentUser;
@@ -771,6 +774,7 @@ const Checkout: React.FC = () => {
         items: (((r.payload as any)?.items) || []).map((i: any) => ({ productId: String(i.productId), quantity: Number(i.quantity), price: Number(i.price) })) });
       // the prize travelled with this (signed-in) order: it is now reserved for it
       if (wheelAttachRef.current) { choosePrize(null); wheelAttachRef.current = null; }
+      wheelGuestTicketRef.current = null;
       lastPayloadRef.current = null;
       setSubmitResult(null);
       clearCart();
@@ -927,6 +931,7 @@ const Checkout: React.FC = () => {
     // the prize travels with THIS attempt only when it applies AND belongs to the signed-in account (a result made
     // before signing in is never sent; the Worker re-checks owner, status, minimum, prices)
     wheelAttachRef.current = prizeApplies && wheelPrize && WHEEL_SPIN_ID_RE.test(wheelPrize.spinId) ? wheelPrize.spinId : null;
+    wheelGuestTicketRef.current = !GOOGLE_GATE && prizeApplies && prizeIsGuest ? guestTicket() : null;
 
     await runSubmission(() =>
       placeOrder({
@@ -1753,7 +1758,9 @@ const Checkout: React.FC = () => {
                       <span className="text-emerald-700">{tr('تنطبق على هذا الطلب — بانتظار تأكيد الطلب، وتُثبَّت عند تسليمه.', 'Applies to this order — waiting for the order to be confirmed; final once delivered.')}</span>
                     )}
                     {prizeIsGuest && (
-                      <span className="mt-1 block text-ink-700" data-testid="checkout-wheel-guest">{tr('نتيجة لفّتك قبل تسجيل الدخول: تُربط بحسابك عند تسجيل الدخول بـ Google في «تأكيد الطلب»، ثم تُطبَّق إذا حقق الطلب شروطها.', 'Your spin before signing in: linked to your account when you sign in with Google at "Confirm order", then applied if the order meets its conditions.')}</span>
+                      <span className="mt-1 block text-ink-700" data-testid="checkout-wheel-guest">{GOOGLE_GATE
+                        ? tr('نتيجة لفّتك قبل تسجيل الدخول: تُربط بحسابك عند تسجيل الدخول بـ Google في «تأكيد الطلب»، ثم تُطبَّق إذا حقق الطلب شروطها.', 'Your spin before signing in: linked to your account when you sign in with Google at "Confirm order", then applied if the order meets its conditions.')
+                        : tr('تُطبَّق على طلبك كضيف دون أي حساب، ويتحقق منها النظام عند إرسال الطلب: جائزة افتتاحية واحدة لكل رقم هاتف خلال الحملة.', 'Applied to your guest order with no account; checked when the order is sent: one opening prize per phone number during the campaign.')}</span>
                     )}
                     {prizeFx.state === 'below_min' && (
                       <span className="text-amber-800">
@@ -1790,6 +1797,9 @@ const Checkout: React.FC = () => {
                 <div className="mb-4 rounded-2xl border border-gold-200 bg-gold-50 p-3 text-sm" role="status" data-testid="checkout-wheel-waiting" data-prize-id={waitingPrize.prizeId}>
                   <p className="font-black text-ink-950">🎡 {tr(`محفوظ لك: ${waitingPrize.label}`, `Kept for you: ${waitingPrize.label}`)}</p>
                   <p className="mt-1 text-xs font-bold leading-relaxed text-ink-800">{tr('لا يُطبَّق على هذا الطلب. تابعه من «جوائزك» في صفحة الدولاب.', 'Not applied to this order. Follow it under "Your prizes" on the wheel page.')}</p>
+                  {!GOOGLE_GATE && !wheelState && (
+                    <p className="mt-1 text-xs font-bold leading-relaxed text-ink-800" data-testid="checkout-wheel-second-guest">{tr('خصم الطلب الثاني مرتبط بحساب يحفظ طلباتك: لاستخدامه سجّل الدخول بحساب Google من «حسابي» في متصفح عادي (Safari أو Chrome). الطلب كضيف يُرسل بدونه.', 'The second-order discount is tied to an account that keeps your orders: to use it, sign in with Google under "My account" in a normal browser (Safari or Chrome). A guest order is sent without it.')}</p>
+                  )}
                   <SecondOrderStatus spin={waitingPrize} accountState={wheelState?.secondOrder ?? null} isAR={isAR} onExpire={onPrizeExpire} days={secondDays} testId="checkout-second-status" />
                 </div>
               )}

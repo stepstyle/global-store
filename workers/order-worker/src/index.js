@@ -188,7 +188,7 @@ async function handle(request, env, ctx, cfg) {
     const rawOrder = body && typeof body === 'object' ? body.order ?? body : null;
     // tracking-key HASH chosen by the customer's browser (outside the order: not part of the payload hash)
     // wheelSpinId: a prize won on the wheel (WHEEL_MODE=test); re-checked server-side against the verified account
-    const r = await createOrder(fs, cfg, rawOrder, ctx, auth, { trackingKeyHash: body?.trackingKeyHash, wheelSpinId: body?.wheelSpinId ?? null, turnstileVerified });
+    const r = await createOrder(fs, cfg, rawOrder, ctx, auth, { trackingKeyHash: body?.trackingKeyHash, wheelSpinId: body?.wheelSpinId ?? null, wheelGuestTicket: body?.wheelGuestTicket ?? null, turnstileVerified });
     return reply(r.body, r.status);
   }
 

@@ -805,3 +805,19 @@ test('wheel prize: the spin id travels NEXT TO a SIGNED-IN order only (never a g
   await submitOrder(order({ userId: UID }), opts({ getAuthToken: async () => 'tok-1', getWheelSpinId: () => '../x' }), deps(h));
   assert.equal('wheelSpinId' in JSON.parse(h.creates()[0].body), false);
 });
+
+test('wheel prize, GUEST checkout: the ticket travels next to a GUEST order only (never an account order, never malformed, never inside the order)', async () => {
+  const TICKET = 'A'.repeat(43);
+  const g = fakeFetch([OK()]);
+  await submitOrder(order(), opts({ getWheelGuestTicket: () => TICKET }), deps(g));
+  const body = JSON.parse(g.creates()[0].body);
+  assert.equal(body.wheelGuestTicket, TICKET);
+  assert.equal('wheelGuestTicket' in body.order, false, 'never part of the order payload (hash unchanged)');
+  assert.equal('authorization' in (g.creates()[0].headers || {}), false, 'still a guest request');
+  const a = fakeFetch([OK()]);
+  await submitOrder(order({ userId: UID }), opts({ getAuthToken: async () => 'tok-1', getWheelGuestTicket: () => TICKET }), deps(a));
+  assert.equal('wheelGuestTicket' in JSON.parse(a.creates()[0].body), false, 'account order: never a ticket');
+  const m = fakeFetch([OK()]);
+  await submitOrder(order(), opts({ getWheelGuestTicket: () => 'short' }), deps(m));
+  assert.equal('wheelGuestTicket' in JSON.parse(m.creates()[0].body), false, 'malformed: not sent');
+});

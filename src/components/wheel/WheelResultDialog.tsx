@@ -12,6 +12,7 @@ import { createPortal } from 'react-dom';
 import * as ReactRouterDOM from 'react-router-dom';
 import { prizeText, isSecondOrder, type WheelSpin } from '../../services/wheel';
 import PrizeCountdown from './PrizeCountdown';
+import { ORDER_SIGN_IN_GOOGLE } from '../../config/orderSignIn';
 
 const { Link } = ReactRouterDOM as any;
 
@@ -63,7 +64,9 @@ export default function WheelResultDialog({
   const note = !won ? '' : second
     ? L(`خصم لطلبك الثاني: يُحفظ لك حتى تسليم طلبك الأول، ثم يكون صالحًا ${secondDays} أيام على طلبك الثاني بمنتجات ${result.minOrderJod ?? 15} د.أ فأكثر.`, `For your second order: kept until your first order is delivered, then valid ${secondDays} days on your second order with products of ${result.minOrderJod ?? 15} JOD or more.`)
     : guest
-      ? L('الجائزة محفوظة لك. عند «تأكيد الطلب» تسجّل الدخول بـ Google فتُربط بحسابك وتُطبَّق إذا حقق الطلب شروطها.', 'Your prize is saved. At "Confirm order" you sign in with Google; it is linked to your account and applied if the order meets its conditions.')
+      ? (ORDER_SIGN_IN_GOOGLE
+        ? L('الجائزة محفوظة لك. عند «تأكيد الطلب» تسجّل الدخول بـ Google فتُربط بحسابك وتُطبَّق إذا حقق الطلب شروطها.', 'Your prize is saved. At "Confirm order" you sign in with Google; it is linked to your account and applied if the order meets its conditions.')
+        : L('الجائزة محفوظة لك في هذا المتصفح. أكمل طلبك كضيف، وتُطبَّق تلقائيًا عند الدفع إذا حقق طلبك شروطها (جائزة افتتاحية واحدة لكل رقم هاتف).', 'Your prize is saved in this browser. Complete your order as a guest; it is applied at checkout if your order meets its conditions (one opening prize per phone number).'))
       : L('تُثبَّت الجائزة عند تأكيد طلب يحقق شروطها.', 'The prize is confirmed with an order that meets its conditions.');
 
   const node = (

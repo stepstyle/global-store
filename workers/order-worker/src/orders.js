@@ -13,6 +13,7 @@ import { autoReviewCreationFields, runAutoReview, isTestStop } from './autorevie
 import { WORKER_VERSION } from './config.js';
 import { log } from './http.js';
 import { loadGiftForOrder, openCampaign, phoneKey, prizeAdjustment, secondOrderWindowMs, firstDeliveryMs, accountSeqPath, accountSeqBump, accountSeqGuardedBump, GENERIC_GIFT_PRODUCT } from './wheel.js';
+import { redeemGuestForPhone, TICKET_RE } from './wheel-guest.js';
 import { TRACKING_KEY_HASH_RE, normalizeTrackingKey, hashTrackingKey, sameHex, projectSummary } from './tracking.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -180,9 +181,10 @@ async function buildAndCommit(fs, cfg, { input, hash, mode, existingOrder, strip
         }
       : {}),
     // WHEEL (test): which prize this order carries and whether its delivery earns a new chance (src/wheel.js)
-    ...(campaign && verifiedUid
+    // uid: the verified account, or the delivery phone's wheel identity for a guest prize (src/wheel-guest.js)
+    ...(campaign && (wheel?.uid || verifiedUid)
       ? { wheel: {
-          campaignId: wheel.campaignId, uid: verifiedUid, spinId: gift?.spinId ?? null, prizeId: gift?.prizeId ?? null,
+          campaignId: wheel.campaignId, uid: wheel?.uid || verifiedUid, spinId: gift?.spinId ?? null, prizeId: gift?.prizeId ?? null,
           prizeType: gift?.type ?? null, prizeLabel: gift?.label ?? null, prizeMinOrderJod: prizeMin,
           discountJod: pricing.wheelDiscount ?? 0, shippingWaivedJod: pricing.shippingWaived ?? 0,
           qualifyingSubtotal, paidSubtotal, chanceEligible: qualifyingSubtotal >= campaign.minOrderJod,
@@ -346,8 +348,11 @@ function giftVariant(productDoc, variantId) {
 
 export async function createOrder(fs, cfg, rawOrder, ctx, auth = null, extra = {}) {
   const wheelSpinId = extra?.wheelSpinId ?? null;
+  // GUEST prize (no account): the browser's wheel ticket; redeemed for the delivery phone (src/wheel-guest.js)
+  const wheelGuestTicket = extra?.wheelGuestTicket ?? null;
   // a prize is only ever requested by a wheel-aware site; with the wheel off it is refused (never silently dropped)
-  if (wheelSpinId !== null && cfg.wheelMode === 'off') return { status: 422, body: { ok: false, code: 'WHEEL_OFF' } };
+  if ((wheelSpinId !== null || wheelGuestTicket !== null) && cfg.wheelMode === 'off') return { status: 422, body: { ok: false, code: 'WHEEL_OFF' } };
+  if (wheelGuestTicket !== null && (typeof wheelGuestTicket !== 'string' || !TICKET_RE.test(wheelGuestTicket))) return { status: 400, body: { ok: false, code: 'WHEEL_TICKET_INVALID' } };
   const trackingKeyHash = TRACKING_KEY_HASH_RE.test(String(extra?.trackingKeyHash || '')) ? extra.trackingKeyHash : null;
   // auth = { uid } from a VERIFIED Firebase ID token (index.js), or null. The body's userId is never proof.
   const verifiedUid = auth && typeof auth.uid === 'string' && auth.uid ? auth.uid : null;
@@ -424,22 +429,36 @@ export async function createOrder(fs, cfg, rawOrder, ctx, auth = null, extra = {
     // the account's order sequence, read BEFORE anything counts its orders (loadGiftForOrder): see accountSeqPath
     let accountSeq = null;
     if (cfg.wheelMode !== 'off' && verifiedUid && mode === 'created') accountSeq = { uid: verifiedUid, doc: await fs.get(accountSeqPath(verifiedUid)), guarded: false };
+    // whose prize this order uses: the verified account's, or (guest order with a ticket) the delivery phone's
+    let giftSpinId = wheelSpinId;
+    let wheelUid = verifiedUid;
+    if (cfg.wheelMode !== 'off' && giftSpinId === null && wheelGuestTicket !== null && !verifiedUid) {
+      if (mode !== 'created') return { status: 409, body: { ok: false, code: 'WHEEL_PRIZE_INVALID' } };
+      const r = await redeemGuestForPhone(fs, cfg, wheelGuestTicket, input.address?.phone);
+      if (!r.ok) {
+        if (await savedMeanwhile(fs, id)) continue;
+        log('order.wheel_refused', { orderId: id, code: r.code });
+        return { status: r.code === 'UNAVAILABLE' ? 503 : 422, body: { ok: false, code: r.code } };
+      }
+      giftSpinId = r.spinId;
+      wheelUid = r.uid;
+    }
     if (cfg.wheelMode !== 'off') {
-      if (wheelSpinId !== null) {
+      if (giftSpinId !== null) {
         if (mode !== 'created') return { status: 409, body: { ok: false, code: 'WHEEL_PRIZE_INVALID' } };
-        const g = await loadGiftForOrder(fs, cfg, { spinId: wheelSpinId, uid: verifiedUid });
+        const g = await loadGiftForOrder(fs, cfg, { spinId: giftSpinId, uid: wheelUid });
         // the prize is already reserved by THIS order number: a simultaneous identical send committed between our
         // ledger read and this read — read again, the ledger now answers (replay: same 200, never a false refusal)
         if (!g.ok && g.code === 'WHEEL_PRIZE_USED' && g.reservedFor === id) continue;
         if (!g.ok && (await savedMeanwhile(fs, id))) continue;
         if (!g.ok) return { status: g.code === 'WHEEL_SIGN_IN_REQUIRED' ? 401 : 422, body: { ok: false, code: g.code, ...(g.minOrderJod !== undefined ? { minOrderJod: g.minOrderJod } : {}) } };
-        wheel = { campaignId: cfg.wheelCampaignId, gift: g.gift, campaign: g.campaign };
+        wheel = { campaignId: cfg.wheelCampaignId, gift: g.gift, campaign: g.campaign, uid: wheelUid };
         // a second-order discount: this order is the actual second ONLY if no other order of the account was created
         // or changed since the sequence was read -> the commit is conditional on that version (atomic check + use)
         if (accountSeq && g.gift.appliesTo === 'next_order') accountSeq.guarded = true;
       } else if (verifiedUid && mode === 'created') {
         const c = await openCampaign(fs, cfg);
-        if (c) wheel = { campaignId: cfg.wheelCampaignId, gift: null, campaign: c };
+        if (c) wheel = { campaignId: cfg.wheelCampaignId, gift: null, campaign: c, uid: verifiedUid };
       }
     }
 

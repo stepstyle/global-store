@@ -22,6 +22,7 @@ import { siteKeyFrom } from '../../services/turnstile';
 import { useTurnstile } from '../useTurnstile';
 import PrizeCountdown from './PrizeCountdown';
 import WheelResultDialog from './WheelResultDialog';
+import { ORDER_SIGN_IN_GOOGLE } from '../../config/orderSignIn';
 import SecondOrderStatus, { secondOrderEndReason } from './SecondOrderStatus';
 
 const { Link } = ReactRouterDOM as any;
@@ -286,7 +287,9 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
                 <p className="mt-1 text-sm font-bold text-ink-800">{prizeText(result, isAR)}</p>
                 <p className="mt-2 text-xs font-medium leading-relaxed text-ink-700">
                   {isGuestResult
-                    ? L('النتيجة محفوظة في أنظمتنا لهذا المتصفح. أكمل تسوّقك؛ عند «تأكيد الطلب» تسجّل الدخول بـ Google فتُربط الجائزة بحسابك وتُطبَّق إذا حقق الطلب شروطها.', 'Your result is saved by our system for this browser. Keep shopping; at "Confirm order" you sign in with Google, the prize is linked to your account and applied if the order meets its conditions.')
+                    ? (ORDER_SIGN_IN_GOOGLE
+                      ? L('النتيجة محفوظة في أنظمتنا لهذا المتصفح. أكمل تسوّقك؛ عند «تأكيد الطلب» تسجّل الدخول بـ Google فتُربط الجائزة بحسابك وتُطبَّق إذا حقق الطلب شروطها.', 'Your result is saved by our system for this browser. Keep shopping; at "Confirm order" you sign in with Google, the prize is linked to your account and applied if the order meets its conditions.')
+                      : L('النتيجة محفوظة في أنظمتنا لهذا المتصفح. أكمل تسوّقك واطلب كضيف دون أي حساب؛ تُطبَّق الجائزة عند الدفع إذا حقق طلبك شروطها، ويتحقق منها النظام عند إرسال الطلب (جائزة افتتاحية واحدة لكل رقم هاتف).', 'Your result is saved by our system for this browser. Keep shopping and order as a guest, no account needed; the prize is applied at checkout if your order meets its conditions and is checked when the order is sent (one opening prize per phone number).'))
                     : L('هذه نتيجة أولية: تُثبَّت الجائزة فقط عند تأكيد طلب يحقق شروطها، ولا تُصرف للطلبات الملغاة.', 'This is a provisional result: the prize is confirmed only with an order that meets its conditions, and never for cancelled orders.')}
                   {second
                     ? (result.status === 'waiting'

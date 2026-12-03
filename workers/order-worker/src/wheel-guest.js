@@ -27,7 +27,7 @@
 import { encodeFields, decodeFields, isConflict } from './firestore.js';
 import { log } from './http.js';
 import { budgetPath, budgetState, affordable, budgetHold, budgetRelease, costMils } from './wheel.js';
-import { NO_PRIZE, SPIN_ATTEMPTS, campaignOpen, drawPrize, entitlement, prizeHoldMs, secureRand, validCampaign, isSecondOrderPrize, secondOrderState, secondOrderTerms, secondOrderFields, secondOrderWindowMs } from './wheel.js';
+import { NO_PRIZE, SPIN_ATTEMPTS, campaignOpen, drawPrize, entitlement, prizeHoldMs, secureRand, validCampaign, isSecondOrderPrize, secondOrderState, secondOrderTerms, secondOrderFields, secondOrderWindowMs, phoneKey } from './wheel.js';
 
 const DAY_MS = 86_400_000;
 export const TICKET_RE = /^[A-Za-z0-9_-]{43}$/;
@@ -134,7 +134,21 @@ export async function guestState(fs, cfg, ticket) {
   if (typeof ticket !== 'string' || !TICKET_RE.test(ticket)) return { status: 400, body: { ok: false, code: 'WHEEL_TICKET_INVALID' } };
   const d = await fs.get(await guestPath(cfg.wheelCampaignId, ticket));
   if (!d.exists) return { status: 404, body: { ok: false, code: 'WHEEL_GUEST_NOT_FOUND' } };
-  return { status: 200, body: { ok: true, result: publicGuest(decodeFields(d.fields)) } };
+  const g = decodeFields(d.fields);
+  // redeemed for a DELIVERY PHONE by a guest order (redeemGuestForPhone): the ticket shows the prize as it is NOW —
+  // still usable after a refused send (minimum not reached) or after its order was cancelled (prize returned),
+  // reserved by an open order, consumed at delivery, expired. An account's claim keeps 'claimed' (the account's own
+  // state is read with its token).
+  if (g.status === 'claimed' && typeof g.claimedBy === 'string' && g.claimedBy.startsWith('phone-') && g.claimedSpin) {
+    const sd = await fs.get(`wheelSpins/${g.claimedSpin}`);
+    if (sd.exists) {
+      const s = decodeFields(sd.fields);
+      const exp = s.expiresAt instanceof Date ? s.expiresAt : null;
+      const status = s.status === 'issued' ? 'held' : s.status;
+      return { status: 200, body: { ok: true, result: publicGuest({ ...g, status, expiresAt: exp, holdExpiry: s.status === 'issued' ? exp : null }) } };
+    }
+  }
+  return { status: 200, body: { ok: true, result: publicGuest(g) } };
 }
 
 const spinId = (cid, uid, n) => `${cid}_${uid}_${n}`;
@@ -258,6 +272,43 @@ export async function claimGuest(fs, cfg, uid, ticket, { now = () => Date.now(),
     if (!isConflict(r)) return { status: 503, body: { ok: false, code: 'UNAVAILABLE' } };
   }
   return { status: 409, body: { ok: false, code: 'BUSY' } };
+}
+
+/**
+ * GUEST CHECKOUT (no account): the ticket's prize is used by a guest ORDER, keyed by the DELIVERY PHONE instead of an
+ * account (owner's decision 2026-12-03: ad visitors in Facebook / Instagram cannot sign in with Google).
+ *   identity = 'phone-' + HMAC(WHEEL_PHONE_SECRET, campaign, last 9 digits) — server-only secret: the stored key never
+ *   reveals the number. The ticket is then claimed for that identity with the SAME claimGuest as an account, so:
+ *     one welcome prize per delivery number per campaign (a number that already used one -> WHEEL_PHONE_USED, and the
+ *     new ticket's held unit goes back to the pool), one result per ticket, a ticket claimed by ONE identity, expiry.
+ *   The order then re-checks everything like an account order (loadGiftForOrder: status, expiry, campaign open,
+ *   minimum, one use; prices; open gifts per number). The phone is NOT proof of identity: several numbers = several
+ *   prizes, bounded by the per-IP spin limit, the pool and the budget (documented limit).
+ *   Second-order prizes depend on an ACCOUNT's delivered orders: refused for guests BEFORE any claim (the ticket keeps
+ *   it for a Google sign-in in a normal browser).
+ * Returns { ok, uid, spinId } or { ok: false, code }.
+ */
+export async function phoneWheelUid(secret, campaignId, phone) {
+  const key = await phoneKey(secret, campaignId, phone);
+  return key ? `phone-${key.slice(key.lastIndexOf('_') + 1).slice(0, 40)}` : null;
+}
+export async function redeemGuestForPhone(fs, cfg, ticket, phone, { now = () => Date.now() } = {}) {
+  if (cfg.wheelMode === 'off') return { ok: false, code: 'WHEEL_OFF' };
+  if (typeof ticket !== 'string' || !TICKET_RE.test(ticket)) return { ok: false, code: 'WHEEL_TICKET_INVALID' };
+  const uid = await phoneWheelUid(cfg.wheelPhoneSecret, cfg.wheelCampaignId, phone);
+  if (!uid) return { ok: false, code: 'WHEEL_PHONE_REQUIRED' };
+  const gDoc = await fs.get(await guestPath(cfg.wheelCampaignId, ticket));
+  if (!gDoc.exists) return { ok: false, code: 'WHEEL_GUEST_NOT_FOUND' };
+  const g = decodeFields(gDoc.fields);
+  // nothing won («حظ أوفر»): nothing to redeem — never claimed, so it never uses up the number's chance
+  if (g.status === NO_PRIZE || g.prizeId === NO_PRIZE || !g.prizeId) return { ok: false, code: 'WHEEL_PRIZE_INVALID' };
+  if (g.appliesTo === 'next_order' && g.status === 'held') return { ok: false, code: 'WHEEL_SECOND_ORDER_NEEDS_ACCOUNT' };
+  const c = await claimGuest(fs, cfg, uid, ticket, { now });
+  if (!c.body?.ok) {
+    const map = { WHEEL_ACCOUNT_HAS_SPIN: 'WHEEL_PHONE_USED', WHEEL_GUEST_CLAIMED: 'WHEEL_PRIZE_INVALID', WHEEL_GUEST_EXPIRED: 'WHEEL_PRIZE_EXPIRED', WHEEL_NOT_SECOND_ORDER: 'WHEEL_SECOND_ORDER_NEEDS_ACCOUNT' };
+    return { ok: false, code: map[c.body?.code] || c.body?.code || 'UNAVAILABLE' };
+  }
+  return { ok: true, uid, spinId: c.body.spinId };
 }
 
 /**
