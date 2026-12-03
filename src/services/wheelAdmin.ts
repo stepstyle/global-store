@@ -21,8 +21,8 @@ export type AdminSlot = {
   typePending?: boolean;
 };
 export type AdminCampaign = {
-  active: boolean; minOrderJod: number; minOrderRule?: 'gte' | 'gt'; budgetJod: number; budgetPer100Jod?: number | null; budgetStartJod?: number; noPrizeWeight?: number; startsAt: string; endsAt: string; giftOnCancel: 'return' | 'expire';
-  freeFirstChance?: boolean; openGiftsPerPhone?: number; prizeValidDays?: number; terms?: string; prizes: AdminSlot[];
+  active: boolean; minOrderJod: number; minOrderRule?: 'gte' | 'gt'; budgetJod: number; budgetPer100Jod?: number | null; budgetStartJod?: number; noPrizeWeight?: number; winPerMille?: number | null; startsAt: string; endsAt: string; giftOnCancel: 'return' | 'expire';
+  freeFirstChance?: boolean; openGiftsPerPhone?: number; prizeValidDays?: number; terms?: string; termsEn?: string; prizes: AdminSlot[];
 };
 export type AdminWheel = { mode: string; campaignId: string; prizeHoldMinutes: number; exists: boolean; updateTime: string | null; campaign: AdminCampaign | null; errors: string[]; warnings: string[]; pool: Record<string, number | null>;
   budget?: { deliveredOrders: number; allowanceJod: number; capJod: number; heldJod: number; spentJod: number; availableJod: number; usedPct: number; per100Jod: number | null; startJod: number; inkindHeldJod?: number; inkindSpentJod?: number } };
@@ -55,8 +55,30 @@ export const saveWheelCampaign = (u: string, t: string | null, d: SubmitDeps, ca
 export const getWheelSpins = (u: string, t: string | null, d: SubmitDeps, status = '') =>
   call<{ spins: AdminSpinRow[]; counts: Record<string, number> }>(u, `/admin/wheel/spins?limit=200${status ? `&status=${encodeURIComponent(status)}` : ''}`, 'GET', t, d);
 
+/** what the Worker treats as switched on: active, and an in-kind gift only with a confirmed real cost > 0 */
+export const slotOn = (p: AdminSlot) => p.active !== false && !(p.budget === 'inkind' && !(Number(p.unitCostJod) > 0 && p.costConfirmed === true));
+/**
+ * The campaign as the Worker draws it (mirror of checkCampaign): with a fixed chance to win (winPerMille), the «حظ أوفر»
+ * segments share N = W x (1000 - r) / r, W = the weights of the prizes switched ON — so W / (W + N) = r / 1000.
+ */
+export function withFixedChance<C extends Pick<AdminCampaign, 'prizes' | 'noPrizeWeight' | 'winPerMille'>>(c: C): C {
+  const r = c.winPerMille;
+  if (!(typeof r === 'number' && r >= 1 && r <= 999)) return c;
+  const prizes = c.prizes.map((p) => ({ ...p, active: slotOn(p) }));
+  const nones = prizes.filter((p) => p.type === 'none' && p.active);
+  if (!nones.length) return { ...c, prizes };
+  for (const p of nones) p.weights = { new: 0, returning: 0, loyal: 0 };
+  for (const t of TIERS) {
+    const w = prizes.reduce((s, p) => s + (p.type !== 'none' && p.active ? tierW(p, t) : 0), 0);
+    const n = w > 0 ? Math.round((w * (1000 - r)) / r) : nones.length;
+    nones.forEach((p, i) => { p.weights![t] = Math.max(1, Math.floor(n / nones.length) + (i < n % nones.length ? 1 : 0)); });
+  }
+  for (const p of nones) p.weight = p.weights!.new;
+  return { ...c, prizes };
+}
 /** share of each slot among the drawable weights FOR A TIER (display only; the Worker draws) */
-export function slotShares(c: Pick<AdminCampaign, 'prizes' | 'noPrizeWeight'>, tier: Tier = 'new'): Record<string, number> {
+export function slotShares(c0: Pick<AdminCampaign, 'prizes' | 'noPrizeWeight' | 'winPerMille'>, tier: Tier = 'new'): Record<string, number> {
+  const c = withFixedChance(c0);
   const act = c.prizes.filter((p) => p.active !== false && tierW(p, tier) > 0);
   const total = act.reduce((s, p) => s + tierW(p, tier), 0) + (c.noPrizeWeight || 0);
   return Object.fromEntries(c.prizes.map((p) => [p.id, total > 0 && p.active !== false ? tierW(p, tier) / total : 0]));
@@ -78,7 +100,8 @@ const costOf = (p: AdminSlot) => (p.type === 'none' ? 0 : Math.max(0, Number(p.u
  * Expected prize cost per spin for each tier (what the Worker would draw with these weights, prizes with stock only),
  * then per 100 delivered orders = 100 x spinsPerOrder x the mix-weighted cost per spin. A PROJECTION, not a guarantee.
  */
-export function projectBudget(c: Pick<AdminCampaign, 'prizes' | 'noPrizeWeight'>, a: BudgetAssumptions = DEFAULT_ASSUMPTIONS) {
+export function projectBudget(c0: Pick<AdminCampaign, 'prizes' | 'noPrizeWeight' | 'winPerMille'>, a: BudgetAssumptions = DEFAULT_ASSUMPTIONS) {
+  const c = withFixedChance(c0);
   const perSpin = {} as Record<Tier, number>;
   for (const t of TIERS) {
     const ps = c.prizes.filter((p) => drawableNow(p) && tierW(p, t) > 0);
@@ -220,37 +243,44 @@ export function launchCampaign(now: Date = new Date()): AdminCampaign {
  *   - slot 8 (owner 2026-12-03 final): a GIFT sold at 5 JOD, its cost to the store 3 JOD — 3 JOD held from the 15 at the win;
  *   - watch / toy: their real cost is not confirmed yet — they are saved switched OFF (the Worker never draws an in-kind
  *     gift without a confirmed cost > 0, so nothing is recorded at 0); the rest of the campaign can be saved and run.
- * Chances (per 1000 spins, the same for every tier: guests always draw as new customers): see DEC_PLAN.
+ * Chances: 15% fixed on the server over the prizes switched on (DEC_WIN_PER_MILLE), split as DEC_PLAN (same for every tier).
  */
 export const DEC_BUDGET_JOD = 15;
 export const DEC_STARTS_AT = '2026-12-03T23:44:00.000Z'; // 4 Dec 2026 02:44 Amman
 export const DEC_ENDS_AT = '2026-12-09T23:44:00.000Z'; // 10 Dec 2026 02:44 Amman
-export const DEC_PLAN: Array<{ slot: AdminSlot; perMille: number }> = [
-  { slot: { id: 'ship-1', type: 'free_delivery', label: 'توصيل مجاني', icon: '🚚', valueJod: 3, unitCostJod: 3, minOrderJod: 5, quantity: 1, weight: 0 }, perMille: 6 },
-  { slot: { id: 'disc-1', type: 'discount', label: 'خصم دينار', icon: '💸', valueJod: 1, unitCostJod: 1, minOrderJod: 5, quantity: 3, weight: 0 }, perMille: 20 },
-  { slot: { id: 'none-1', type: 'none', label: 'حظ أوفر', weight: 0 }, perMille: 318 },
-  { slot: { id: 'none-2', type: 'none', label: 'حظ أوفر', weight: 0 }, perMille: 317 },
-  { slot: { id: 'gift-2', type: 'gift', label: 'هدية بقيمة دينارين', icon: '🎁', valueJod: 2, unitCostJod: 2, minOrderJod: 5, quantity: 2, weight: 0 }, perMille: 12 },
-  { slot: { id: 'watch-1', type: 'gift', label: 'هدية ساعة', icon: '⌚', valueJod: 0, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind' }, perMille: 4 },
-  { slot: { id: 'toy-1', type: 'gift', label: 'هدية لعبة', icon: '🧸', valueJod: 0, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind' }, perMille: 4 },
-  { slot: { id: 'big-5', type: 'gift', label: 'هدية بقيمة 5 دنانير', icon: '🎁', valueJod: 5, unitCostJod: 3, minOrderJod: 25, quantity: 1, weight: 0 }, perMille: 2 },
-  { slot: { id: 'none-3', type: 'none', label: 'حظ أوفر', weight: 0 }, perMille: 317 },
+/** chance to win, per 1000 spins, FIXED on the server (owner 2026-12-03: 15%, over the prizes switched ON) */
+export const DEC_WIN_PER_MILLE = 150;
+/**
+ * Relative weights of the prizes (option B): with every prize on = 2.5% / 6% / 4% / 1% / 1% / 0.5% (15% in all).
+ * The «حظ أوفر» weights are set by the Worker from DEC_WIN_PER_MILLE (watch / toy OFF -> the other four share the 15%).
+ */
+export const DEC_PLAN: Array<{ slot: AdminSlot; ratio: number }> = [
+  { slot: { id: 'ship-1', type: 'free_delivery', label: 'توصيل مجاني', icon: '🚚', valueJod: 3, unitCostJod: 3, minOrderJod: 5, quantity: 1, weight: 0 }, ratio: 25 },
+  { slot: { id: 'disc-1', type: 'discount', label: 'خصم دينار', icon: '💸', valueJod: 1, unitCostJod: 1, minOrderJod: 5, quantity: 3, weight: 0 }, ratio: 60 },
+  { slot: { id: 'none-1', type: 'none', label: 'حظ أوفر', weight: 0 }, ratio: 0 },
+  { slot: { id: 'none-2', type: 'none', label: 'حظ أوفر', weight: 0 }, ratio: 0 },
+  { slot: { id: 'gift-2', type: 'gift', label: 'هدية بقيمة دينارين', icon: '🎁', valueJod: 2, unitCostJod: 2, minOrderJod: 5, quantity: 2, weight: 0 }, ratio: 40 },
+  { slot: { id: 'watch-1', type: 'gift', label: 'هدية ساعة', icon: '⌚', valueJod: 0, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind' }, ratio: 10 },
+  { slot: { id: 'toy-1', type: 'gift', label: 'هدية لعبة', icon: '🧸', valueJod: 0, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind' }, ratio: 10 },
+  { slot: { id: 'big-5', type: 'gift', label: 'هدية بقيمة 5 دنانير', icon: '🎁', valueJod: 5, unitCostJod: 3, minOrderJod: 25, quantity: 1, weight: 0 }, ratio: 5 },
+  { slot: { id: 'none-3', type: 'none', label: 'حظ أوفر', weight: 0 }, ratio: 0 },
 ];
-export const DEC_TERMS = 'حملة دولاب الجوائز من 4 ديسمبر 2026 الساعة 02:44 حتى 10 ديسمبر 2026 الساعة 02:44 بتوقيت الأردن. لفة واحدة لكل زائر، وجائزة واحدة لكل رقم هاتف خلال الحملة. الجوائز العادية لطلب قيمة منتجاته أكثر من 5 د.أ، والساعة واللعبة وجائزة الـ5 دنانير لطلب قيمة منتجاته أكثر من 25 د.أ (قبل خصم الجائزة ودون رسوم التوصيل). الجائزة صالحة 60 دقيقة من لحظة اللفة، ولا تُجمع جائزتان ولا تُستبدل نقدًا. التوصيل المجاني لا يُمنح لطلب توصيله مجاني أصلًا. تُثبَّت الجائزة عند تسليم الطلب، والطلب الملغى يعيدها خلال صلاحيتها. الكميات محدودة وتنتهي بنفادها.';
+export const DEC_TERMS = 'حملة دولاب الحظ من 4 ديسمبر 2026 الساعة 02:44 حتى 10 ديسمبر 2026 الساعة 02:44 بتوقيت الأردن. لفة ترحيبية واحدة لكل زائر، وجائزة افتتاحية واحدة لكل رقم هاتف خلال الحملة. الجوائز العادية لطلب قيمة منتجاته أكثر من 5 د.أ، وهدية الساعة وهدية اللعبة والهدية بقيمة 5 د.أ لطلب قيمة منتجاته أكثر من 25 د.أ (قبل أي خصم ودون رسوم التوصيل). الجائزة صالحة 60 دقيقة من لحظة اللفة، ولا تُجمع جائزتان ولا تُستبدل نقدًا. التوصيل المجاني لا يُمنح لطلب توصيله مجاني أصلًا. تُعتمد الجائزة عند تسليم الطلب، والطلب الملغى يعيدها خلال صلاحيتها. الكميات محدودة وتنتهي بنفادها.';
+export const DEC_TERMS_EN = 'Wheel of luck campaign from 4 December 2026, 02:44 until 10 December 2026, 02:44 (Jordan time). One welcome spin per visitor and one opening prize per phone number during the campaign. Regular prizes apply to orders whose products are worth more than 5 JOD; the watch gift, the toy gift and the 5-JOD gift to orders whose products are worth more than 25 JOD (before any discount, delivery not included). A prize is valid for 60 minutes from the spin; two prizes cannot be combined and no prize can be exchanged for cash. Free delivery is not given to an order whose delivery is already free. The prize is confirmed when the order is delivered; a cancelled order returns it while it is still valid. Quantities are limited and end when they run out.';
 /** the December campaign draft (see above): nothing is saved until the owner presses save */
 export function decCampaign(): AdminCampaign {
-  const prizes = DEC_PLAN.map(({ slot, perMille }): AdminSlot => {
-    const w = { new: perMille, returning: perMille, loyal: perMille };
-    if (slot.type === 'none') return { ...slot, weight: perMille, weights: w, active: true };
+  const prizes = DEC_PLAN.map(({ slot, ratio }): AdminSlot => {
+    const w = { new: ratio, returning: ratio, loyal: ratio };
+    if (slot.type === 'none') return { ...slot, weight: ratio, weights: w, active: true };
     // in-kind gifts (watch / toy): cost not confirmed -> OFF until the owner enters + confirms it and switches them on
     const inkind = slot.budget === 'inkind';
-    return { ...slot, weight: perMille, weights: w, appliesTo: 'this_order', active: !slot.typePending && !inkind, costConfirmed: !inkind };
+    return { ...slot, weight: ratio, weights: w, appliesTo: 'this_order', active: !slot.typePending && !inkind, costConfirmed: !inkind };
   });
-  return {
+  return withFixedChance({
     active: false, minOrderJod: 5, minOrderRule: 'gt', budgetJod: DEC_BUDGET_JOD, budgetStartJod: DEC_BUDGET_JOD, budgetPer100Jod: 0,
-    startsAt: DEC_STARTS_AT, endsAt: DEC_ENDS_AT, giftOnCancel: 'return', freeFirstChance: true, openGiftsPerPhone: 1, prizeValidDays: 7,
-    terms: DEC_TERMS, prizes,
-  };
+    winPerMille: DEC_WIN_PER_MILLE, startsAt: DEC_STARTS_AT, endsAt: DEC_ENDS_AT, giftOnCancel: 'return', freeFirstChance: true, openGiftsPerPhone: 1, prizeValidDays: 7,
+    terms: DEC_TERMS, termsEn: DEC_TERMS_EN, prizes,
+  });
 }
 /** what the campaign holds at most, per ledger (quantities x unit cost; display / review) */
 export function worstCase(c: Pick<AdminCampaign, 'prizes'>): { cashJod: number; inkindJod: number } {

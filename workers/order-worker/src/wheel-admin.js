@@ -29,9 +29,9 @@ function campaignJson(raw) {
 /** what is written: ONLY the fields checkCampaign understood (normalised), dates as Firestore timestamps */
 function storable(c, actorUid) {
   return {
-    active: c.active, minOrderJod: c.minOrderJod, minOrderRule: c.minOrderRule, budgetJod: c.budgetJod, budgetPer100Jod: c.budgetPer100Jod, budgetStartJod: c.budgetStartJod, noPrizeWeight: c.noPrizeWeight,
+    active: c.active, minOrderJod: c.minOrderJod, minOrderRule: c.minOrderRule, budgetJod: c.budgetJod, budgetPer100Jod: c.budgetPer100Jod, budgetStartJod: c.budgetStartJod, noPrizeWeight: c.noPrizeWeight, ...(c.winPerMille !== null ? { winPerMille: c.winPerMille } : {}),
     startsAt: new Date(c.startsAt), endsAt: new Date(c.endsAt), giftOnCancel: c.giftOnCancel,
-    freeFirstChance: c.freeFirstChance, openGiftsPerPhone: c.openGiftsPerPhone, prizeValidDays: c.prizeValidDays, terms: c.terms,
+    freeFirstChance: c.freeFirstChance, openGiftsPerPhone: c.openGiftsPerPhone, prizeValidDays: c.prizeValidDays, terms: c.terms, termsEn: c.termsEn,
     prizes: c.prizes.map((p) => ({
       id: p.id, type: p.type, label: p.label, description: p.description, icon: p.icon, color: p.color, imageUrl: p.imageUrl,
       weight: p.weight, weights: p.weights, costConfirmed: p.costConfirmed === true, active: p.active, startsAt: p.startsAt === null ? null : new Date(p.startsAt), endsAt: p.endsAt === null ? null : new Date(p.endsAt),

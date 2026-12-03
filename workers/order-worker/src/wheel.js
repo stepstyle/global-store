@@ -248,6 +248,11 @@ export function checkCampaign(raw) {
   if (budgetStartJod === null || budgetStartJod < 0) fail('الرصيد الافتتاحي غير صالح');
   if (budgetJod !== null && budgetStartJod !== null && budgetStartJod > budgetJod) fail('الرصيد الافتتاحي أكبر من الميزانية القصوى');
   if (noPrizeWeight === null) fail('وزن «بدون جائزة» غير صالح');
+  // owner 2026-12-03: the chance to win, per 1000 spins, FIXED on the server: the «حظ أوفر» weights are derived from the
+  // SWITCHED-ON prizes (see below). A sold-out prize keeps counting, so the real chance only goes DOWN as stock ends.
+  const winPerMille = raw.winPerMille === undefined || raw.winPerMille === null ? null : int(raw.winPerMille);
+  if (winPerMille !== null && (winPerMille < 1 || winPerMille > 999)) fail('احتمال الفوز يجب أن يكون بين 1 و999 من كل 1000 لفة');
+  if (winPerMille !== null && noPrizeWeight > 0) fail('احتمال الفوز الثابت لا يُجمع مع وزن «بدون جائزة»');
   if (!Number.isFinite(startsAt) || !Number.isFinite(endsAt) || endsAt <= startsAt) fail('تاريخ البداية والنهاية غير صالحين');
   if (!['return', 'expire'].includes(raw.giftOnCancel)) fail('سياسة الجائزة عند الإلغاء غير صالحة');
   if (!Array.isArray(raw.prizes) || raw.prizes.length > MAX_SLOTS) fail(`عدد الخانات يجب ألا يتجاوز ${MAX_SLOTS}`);
@@ -345,6 +350,19 @@ export function checkCampaign(raw) {
   if (new Set(prizes.map((p) => p.id)).size !== prizes.length) fail('معرّفات الخانات مكررة');
   // the budget can never be exceeded: every prize quantity at its cost must fit in it
   if (budgetJod !== null && worstCaseCost > budgetJod + 1e-9) fail(`مجموع تكلفة كل الجوائز (${round3(worstCaseCost)} د.أ) يتجاوز الميزانية (${budgetJod} د.أ)`);
+  // fixed chance to win: per tier, the «حظ أوفر» segments share N = W x (1000 - r) / r, W = the weights of the prizes
+  // switched ON (cost-pending in-kind gifts are already off); then W / (W + N) = r / 1000 for every tier
+  if (winPerMille !== null) {
+    const nones = prizes.filter((p) => p.type === 'none' && p.active);
+    if (!nones.length) fail('احتمال الفوز الثابت يحتاج خانة «حظ أوفر» مفعّلة');
+    for (const p of nones) p.weights = { ...p.weights };
+    for (const t of TIERS) {
+      const w = prizes.reduce((s, p) => s + (p.type !== 'none' && p.active ? p.weights[t] : 0), 0);
+      const n = w > 0 ? Math.round((w * (1000 - winPerMille)) / winPerMille) : nones.length;
+      nones.forEach((p, i) => { p.weights[t] = Math.max(1, Math.floor(n / nones.length) + (i < n % nones.length ? 1 : 0)); });
+    }
+    for (const p of nones) p.weight = p.weights.new;
+  }
   if (worstCaseInkind > 0) warnings.push(`الهدايا العينية خارج الميزانية: حتى ${round3(worstCaseInkind)} د.أ بتكلفتها الفعلية (تُسجَّل في سجل مستقل)`);
   const noneSlots = prizes.filter((p) => p.type === 'none');
   if (raw.active === true && noneSlots.length < 3 && prizes.length) warnings.push(`عدد خانات «حظ أوفر» ${noneSlots.length} (المتفق عليه 3)`);
@@ -364,7 +382,7 @@ export function checkCampaign(raw) {
   if (raw.active === true && budgetPer100Jod !== null && budgetStartJod === 0 && prizes.some((p) => p.type !== 'none' && p.active)) warnings.push('الرصيد الافتتاحي 0: لن تُسحب أي جائزة قبل تسليم أول الطلبات (12 د.أ لكل 100 طلب مُسلَّم تُضاف تدريجيًا)');
   if (errors.length) return { campaign: null, errors, warnings };
   return {
-    campaign: { freeFirstChance: raw.freeFirstChance !== false, openGiftsPerPhone, prizeValidDays, active: raw.active === true, minOrderJod, minOrderRule, budgetJod, budgetPer100Jod, budgetStartJod, noPrizeWeight, startsAt, endsAt, giftOnCancel: raw.giftOnCancel, prizes, terms: typeof raw.terms === 'string' ? raw.terms.slice(0, 2000) : '' },
+    campaign: { freeFirstChance: raw.freeFirstChance !== false, openGiftsPerPhone, prizeValidDays, active: raw.active === true, minOrderJod, minOrderRule, budgetJod, budgetPer100Jod, budgetStartJod, noPrizeWeight, winPerMille, startsAt, endsAt, giftOnCancel: raw.giftOnCancel, prizes, terms: typeof raw.terms === 'string' ? raw.terms.slice(0, 2000) : '', termsEn: typeof raw.termsEn === 'string' ? raw.termsEn.slice(0, 2000) : '' },
     errors,
     warnings,
   };
@@ -588,7 +606,7 @@ export async function wheelPublic(fs, cfg, { now = Date.now() } = {}) {
   const slots = open.ok ? displaySlots(campaign, await poolRemaining(fs, cfg.wheelCampaignId, campaign), now) : [];
   return {
     status: 200,
-    body: { ok: true, campaign: open.ok ? 'open' : open.code, slots, minOrderJod: campaign?.minOrderJod ?? null, minOrderRule: campaign?.minOrderRule ?? 'gte', prizeHoldMinutes: prizeHoldMs(cfg) / 60_000, terms: campaign?.terms ?? '' },
+    body: { ok: true, campaign: open.ok ? 'open' : open.code, slots, minOrderJod: campaign?.minOrderJod ?? null, minOrderRule: campaign?.minOrderRule ?? 'gte', prizeHoldMinutes: prizeHoldMs(cfg) / 60_000, terms: campaign?.terms ?? '', termsEn: campaign?.termsEn ?? '', giftOnCancel: campaign?.giftOnCancel ?? 'expire' },
   };
 }
 
@@ -619,7 +637,7 @@ export async function wheelState(fs, cfg, uid, { now = Date.now() } = {}) {
     status: 200,
     body: {
       ok: true, mode: cfg.wheelMode, campaign: open.ok ? 'open' : open.code, tier, deliveredOrders: delivered,
-      minOrderJod: campaign?.minOrderJod ?? null, minOrderRule: campaign?.minOrderRule ?? 'gte', terms: campaign?.terms ?? '', prizeHoldMinutes: prizeHoldMs(cfg) / 60_000,
+      minOrderJod: campaign?.minOrderJod ?? null, minOrderRule: campaign?.minOrderRule ?? 'gte', terms: campaign?.terms ?? '', termsEn: campaign?.termsEn ?? '', prizeHoldMinutes: prizeHoldMs(cfg) / 60_000,
       chancesLeft: open.ok ? Math.max(0, e.granted - e.used) : 0, spins, slots,
       // for the "second order" discount: true = the NEXT order is the account's actual second (one order, delivered)
       previousDelivered: sst ? sst.state === 'one_delivered' : null,

@@ -20,6 +20,7 @@ import { clearKeyCache } from '../src/auth.js';
 import { guestPath } from '../src/wheel-guest.js';
 import { checkCampaign, meetsMin, actualCostMils } from '../src/wheel.js';
 import { PROJECT_ID } from './helpers.mjs';
+import { decCampaign, storableDraft, DEC_TERMS_EN } from '../../../src/services/wheelAdmin.ts';
 
 const OWNER = 'ownerUid00000000000000000000O1';
 const CID = 'test-campaign';
@@ -376,4 +377,38 @@ test('DC13 an order with a prize still notifies Telegram once and reserves stock
   assert.equal((await getDecoded(`orderLedger/${plain.id}`)).serverPricing.total, 6);
   await setStatus(o.id, 'delivered');
   assert.equal(await productStock('p-501'), 19, 'deducted once, on delivery');
+});
+
+test('DC14 the dashboard template SAVED through the admin endpoint: 15% fixed on the server (watch / toy off -> the four share it), English terms public, nothing active before its date; watch switched on -> still 15%', async () => {
+  const draft = { ...storableDraft(decCampaign()), active: true, startsAt: '2026-01-01T00:00:00.000Z', endsAt: '2099-01-01T00:00:00.000Z' };
+  const save = await callWorker(env(), { method: 'POST', path: '/admin/wheel/campaign', headers: await authH(OWNER), body: { campaign: draft, baseUpdateTime: null } });
+  assert.equal(save.status, 200, save.text);
+  const stored = await getDecoded(`wheelCampaigns/${CID}`);
+  assert.equal(stored.winPerMille, 150);
+  assert.equal(stored.termsEn, DEC_TERMS_EN);
+  assert.deepEqual(stored.prizes.filter((p) => p.id === 'watch-1' || p.id === 'toy-1').map((p) => p.active), [false, false], 'cost not confirmed: saved OFF');
+  const p1 = await pub();
+  assert.equal(p1.body.campaign, 'open');
+  assert.equal(p1.body.termsEn, DEC_TERMS_EN);
+  const win = (b) => b.slots.filter((x) => x.type !== 'none').reduce((t, x) => t + x.chance, 0);
+  assert.ok(Math.abs(win(p1.body) - 0.15) < 0.002, String(win(p1.body)));
+  assert.deepEqual(p1.body.slots.filter((x) => x.type !== 'none').map((x) => x.id).sort(), ['big-5', 'disc-1', 'gift-2', 'ship-1']);
+  assert.equal(p1.body.slots.filter((x) => x.type === 'none').length, 3);
+  for (const x of p1.body.slots) assert.ok(!('unitCostJod' in x) && !('budget' in x), 'no store cost in the public answer');
+  // the owner confirms the watch cost (EXAMPLE figure) and switches it on: the server keeps 15%
+  const next = { ...draft, prizes: draft.prizes.map((p) => (p.id === 'watch-1' ? { ...p, unitCostJod: 4, costConfirmed: true, active: true } : p)) };
+  const save2 = await callWorker(env(), { method: 'POST', path: '/admin/wheel/campaign', headers: await authH(OWNER), body: { campaign: next, baseUpdateTime: stored.__raw.updateTime } });
+  assert.equal(save2.status, 200, save2.text);
+  const p2 = await pub();
+  assert.ok(p2.body.slots.some((x) => x.id === 'watch-1'));
+  assert.ok(Math.abs(win(p2.body) - 0.15) < 0.002, String(win(p2.body)));
+  // saved with its real dates (4 Dec 02:44 Amman): closed before, nothing to spin
+  const real = await callWorker(env(), { method: 'POST', path: '/admin/wheel/campaign', headers: await authH(OWNER), body: { campaign: { ...storableDraft(decCampaign()), active: true }, baseUpdateTime: (await getDecoded(`wheelCampaigns/${CID}`)).__raw.updateTime } });
+  assert.equal(real.status, 200, real.text);
+  const p3 = await pub();
+  const before4 = Date.now() < Date.parse('2026-12-03T23:44:00Z');
+  if (before4) { assert.equal(p3.body.campaign, 'CAMPAIGN_NOT_STARTED'); assert.equal(p3.body.slots.length, 0); }
+  const t = newTicket();
+  const sp = await gSpin(t);
+  if (before4) assert.notEqual(sp.status, 200, 'no spin before the campaign starts');
 });

@@ -51,7 +51,9 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
   // the campaign answer the popup already has: used for the FIRST load (no second request -> no long "loading")
   const initialRef = useRef<WheelPublic | null>(initial);
   const [slots, setSlots] = useState<WheelSlot[]>(initialOpen && initial ? initial.slots : []);
-  const [terms, setTerms] = useState(initialOpen && initial ? initial.terms : '');
+  // the campaign terms in both languages (English falls back to the Arabic text when the owner left it empty)
+  const [giftOnCancel, setGiftOnCancel] = useState<'return' | 'expire'>(initialOpen && initial?.giftOnCancel === 'return' ? 'return' : 'expire');
+  const [terms, setTerms] = useState({ ar: initialOpen && initial ? initial.terms : '', en: initialOpen && initial ? initial.termsEn || '' : '' });
   const [st, setSt] = useState<WheelState | null>(null);
   // this browser's guest result (not signed in): the wheel is "used" — shown again, never drawn again
   const [guestSpun, setGuestSpun] = useState(false);
@@ -122,7 +124,8 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
     setLoadFail(null);
     if (p.value.campaign !== 'open' || p.value.slots.length < 2) { setPhase('closed'); return; }
     setSlots(p.value.slots);
-    setTerms(p.value.terms);
+    setTerms({ ar: p.value.terms, en: p.value.termsEn || '' });
+    setGiftOnCancel(p.value.giftOnCancel === 'return' ? 'return' : 'expire');
     setHoldMin(p.value.prizeHoldMinutes);
     setPhase('ready');
     if (getFirebaseAuth()?.currentUser) await loadAccount();
@@ -355,14 +358,18 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
             <summary className="cursor-pointer font-black">{L('الشروط', 'Terms')}</summary>
             <ul className="mt-2 list-disc space-y-1 ps-5">
               <li>{L('النتيجة تُحدَّد وتُحفظ في أنظمتنا؛ تحديث الصفحة أو إعادة فتح الدولاب لا يمنح لفة جديدة.', 'The result is decided and stored by our system; refreshing or reopening the wheel does not give a new spin.')}</li>
-              <li>{L('عند تأكيد الطلب تُربط النتيجة بحساب Google الخاص بك. لكل حساب نتيجة ترحيبية واحدة؛ إن كان لحسابك نتيجة سابقة تبقى هي المعتمدة.', 'At checkout the result is linked to your Google account. Each account has one welcome result; if your account already has one, that one stays.')}</li>
-              <li>{L(`استثناء: خصم «الطلب الثاني» لا يخضع لمدة ${holdMin} دقيقة؛ يُحفظ حتى تسليم طلبك الأول، ثم يكون صالحًا ${secondH / 24} أيام على طلبك الثاني الفعلي (منتجات 15 د.أ فأكثر)، مرة واحدة.`, `Exception: the "second order" discount is not limited to ${holdMin} minutes; it is kept until your first order is delivered, then valid ${secondH / 24} days on your actual second order (products of 15 JOD or more), once.`)}</li>
+              <li>{ORDER_SIGN_IN_GOOGLE
+                ? L('عند تأكيد الطلب تُربط النتيجة بحساب Google الخاص بك. لكل حساب نتيجة ترحيبية واحدة؛ إن كان لحسابك نتيجة سابقة تبقى هي المعتمدة.', 'At checkout the result is linked to your Google account. Each account has one welcome result; if your account already has one, that one stays.')
+                : L('تستعمل جائزتك كضيف دون أي حساب: تُربط برقم الهاتف في طلبك (أو بحسابك إن كنت مسجّلًا). جائزة افتتاحية واحدة لكل رقم هاتف خلال الحملة.', 'You can use your prize as a guest, without any account: it is linked to the phone number of your order (or to your account if you are signed in). One opening prize per phone number during the campaign.')}</li>
+              {slots.some((x) => x.appliesTo === 'next_order') && <li>{L(`استثناء: خصم «الطلب الثاني» لا يخضع لمدة ${holdMin} دقيقة؛ يُحفظ حتى تسليم طلبك الأول، ثم يكون صالحًا ${secondH / 24} أيام على طلبك الثاني الفعلي (منتجات 15 د.أ فأكثر)، مرة واحدة.`, `Exception: the "second order" discount is not limited to ${holdMin} minutes; it is kept until your first order is delivered, then valid ${secondH / 24} days on your actual second order (products of 15 JOD or more), once.`)}</li>}
               <li>{L(`الجائزة صالحة ${holdMin} دقيقة من لحظة اللفة. إذا أكّدت طلبًا مؤهَّلًا خلالها ترتبط به وتتبع حالته (التسليم أو الإلغاء)، وإلا تنتهي ويعود حجزها إلى الحملة تلقائيًا.`, `The prize is valid for ${holdMin} minutes from the spin. Confirm a qualifying order in that time and it follows the order (delivery or cancellation); otherwise it ends and goes back to the campaign automatically.`)}</li>
               <li>{L('لكل جائزة حد أدنى لقيمة المنتجات (قبل الخصم ودون التوصيل) وصلاحية تظهر عند الفوز.', 'Each prize has a minimum products total (before the prize, delivery excluded) and a validity shown when you win.')}</li>
-              <li>{L('جائزة واحدة كحد أقصى لكل طلب، ولا تُجمع الجوائز.', 'At most one prize per order; prizes cannot be combined.')}</li>
-              <li>{L('تُلغى الجائزة إذا أُلغي الطلب أو أُرجع.', 'The prize is cancelled if the order is cancelled or returned.')}</li>
+              <li>{L('جائزة واحدة كحد أقصى لكل طلب، ولا تُجمع الجوائز ولا تُستبدل نقدًا.', 'At most one prize per order; prizes cannot be combined or exchanged for cash.')}</li>
+              <li>{giftOnCancel === 'return'
+                ? L('تُعتمد الجائزة عند تسليم الطلب؛ وإذا أُلغي الطلب قبل التسليم تعود لك ما دامت ضمن صلاحيتها.', 'The prize is confirmed when the order is delivered; if the order is cancelled before delivery, the prize comes back to you while it is still valid.')
+                : L('تُعتمد الجائزة عند تسليم الطلب، وتُلغى إذا أُلغي الطلب أو أُرجع.', 'The prize is confirmed when the order is delivered, and cancelled if the order is cancelled or returned.')}</li>
             </ul>
-            {terms && <p className="mt-2 whitespace-pre-line">{terms}</p>}
+            {(terms.ar || terms.en) && <p className="mt-2 whitespace-pre-line" data-testid="wheel-terms">{isAR ? terms.ar || terms.en : terms.en || terms.ar}</p>}
           </details>
         </>
       )}

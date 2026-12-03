@@ -2,9 +2,9 @@
 // functions (the ones a save, a spin and an order use) and the site's prize logic (what the customer is shown).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { decCampaign, DEC_PLAN, DEC_STARTS_AT, DEC_ENDS_AT, worstCase, storableDraft, slotShares } from '../../src/services/wheelAdmin.ts';
+import { decCampaign, DEC_STARTS_AT, DEC_ENDS_AT, DEC_TERMS, DEC_TERMS_EN, worstCase, storableDraft, slotShares } from '../../src/services/wheelAdmin.ts';
 import { prizeEffect, prizeText, meetsMin as siteMeetsMin, minPhrase } from '../../src/services/wheel.ts';
-import { checkCampaign, campaignOpen, displaySlots, meetsMin, budgetState, affordable, costMils, bucketOf } from '../../workers/order-worker/src/wheel.js';
+import { checkCampaign, campaignOpen, displaySlots, drawPrize, slotDrawable, meetsMin, budgetState, affordable, costMils, bucketOf } from '../../workers/order-worker/src/wheel.js';
 
 const draft = decCampaign();
 /** the draft once the owner confirmed the watch / toy costs (EXAMPLE figures, never defaults) and switched them on */
@@ -104,25 +104,70 @@ test('minimums «أكثر من»: regular > 5, watch / toy / 5-JOD prize > 25', 
   }
 });
 
-test('chances from the server weights: 4.8% to win something, cheap prizes most likely, big ones rare; the wheel shows only what can be won', () => {
-  assert.equal(DEC_PLAN.reduce((s, x) => s + x.perMille, 0), 1000);
-  const c = checkCampaign({ ...filled(), active: true }).campaign;
-  const pool = new Map(c.prizes.filter((p) => p.type !== 'none').map((p) => [p.id, p.quantity]));
+/** the EXACT distribution of the Worker's own draw: every value of rand in [0, total) once */
+function exactDraw(c, pool, at, tier = 'new') {
+  const total = c.prizes.filter((p) => slotDrawable(p, pool, at, tier)).reduce((s, p) => s + p.weights[tier], 0);
+  const n = {};
+  for (let i = 0; i < total; i++) { const id = drawPrize(c, pool, () => i, at, tier); n[id] = (n[id] || 0) + 1; }
+  const share = Object.fromEntries(Object.entries(n).map(([k, v]) => [k, v / total]));
+  const win = Object.entries(share).filter(([k]) => !k.startsWith('none')).reduce((s, [, v]) => s + v, 0);
+  return { share, win };
+}
+const near = (a, b, eps = 0.0005) => Math.abs(a - b) <= eps;
+
+test('15% to win, FIXED on the server over the prizes switched ON: watch / toy off -> the other four share 15%; on -> option B exactly; every tier', () => {
   const at = Date.parse('2026-12-05T10:00:00Z');
-  const shown = displaySlots(c, pool, at, 'new');
-  const chance = Object.fromEntries(shown.map((s) => [s.id, s.chance]));
-  assert.equal(chance['disc-1'], 0.02);
-  assert.equal(chance['gift-2'], 0.012);
-  assert.equal(chance['ship-1'], 0.006);
-  assert.equal(chance['watch-1'], 0.004);
-  assert.equal(chance['big-5'], 0.002);
-  const win = shown.filter((s) => s.type !== 'none').reduce((s, x) => s + x.chance, 0);
-  assert.ok(Math.abs(win - 0.048) < 1e-9, String(win));
-  // the dashboard's share (same weights) agrees
-  assert.ok(Math.abs(slotShares(filled(), 'new')['disc-1'] - 0.02) < 1e-9);
-  // the 5-JOD prize gone: it is no longer shown as winnable
-  pool.set('big-5', 0);
-  assert.ok(!displaySlots(c, pool, at, 'new').some((s) => s.id === 'big-5'));
+  // as saved now (watch / toy cost not confirmed -> off)
+  const off = checkCampaign({ ...storableDraft(draft), active: true }).campaign;
+  assert.equal(off.winPerMille, 150);
+  const pool = new Map(off.prizes.filter((p) => p.type !== 'none').map((p) => [p.id, p.quantity]));
+  for (const tier of ['new', 'returning', 'loyal']) {
+    const d = exactDraw(off, pool, at, tier);
+    assert.ok(near(d.win, 0.15), `${tier}: ${d.win}`);
+    assert.ok(!('watch-1' in d.share) && !('toy-1' in d.share), 'never drawn while off');
+  }
+  const d0 = exactDraw(off, pool, at);
+  // relative order kept (option B ratios 25 : 60 : 40 : 5): cheap prizes most likely, the 5-JOD gift rare
+  assert.ok(near(d0.share['disc-1'], 0.15 * 60 / 130) && near(d0.share['ship-1'], 0.15 * 25 / 130) && near(d0.share['gift-2'], 0.15 * 40 / 130) && near(d0.share['big-5'], 0.15 * 5 / 130), JSON.stringify(d0.share));
+  // the wheel tells the same chances it draws
+  const shown = Object.fromEntries(displaySlots(off, pool, at, 'new').map((x) => [x.id, x.chance]));
+  for (const id of ['disc-1', 'ship-1', 'gift-2', 'big-5']) assert.ok(near(shown[id], d0.share[id], 0.001), id);
+  // costs confirmed + switched on -> still 15%, split 2.5 / 6 / 4 / 1 / 1 / 0.5
+  const on = checkCampaign({ ...filled(), active: true }).campaign;
+  const d1 = exactDraw(on, new Map(on.prizes.filter((p) => p.type !== 'none').map((p) => [p.id, p.quantity])), at);
+  assert.ok(near(d1.win, 0.15), String(d1.win));
+  assert.deepEqual(Object.fromEntries(Object.entries(d1.share).filter(([k]) => !k.startsWith('none')).map(([k, v]) => [k, Math.round(v * 1000) / 10])), { 'ship-1': 2.5, 'disc-1': 6, 'gift-2': 4, 'watch-1': 1, 'toy-1': 1, 'big-5': 0.5 });
+  // the dashboard shows what the server draws (same rule, same numbers)
+  const dash = slotShares(storableDraft(draft), 'new');
+  for (const id of ['disc-1', 'ship-1', 'gift-2', 'big-5']) assert.ok(near(dash[id], d0.share[id], 0.001), 'dashboard ' + id);
+  assert.equal(dash['watch-1'], 0);
+  // a SOLD-OUT prize keeps counting (owner's choice): the real chance only goes DOWN, the rare prizes stay rare
+  pool.set('disc-1', 0);
+  const d2 = exactDraw(off, pool, at);
+  assert.ok(near(d2.win, 70 / (70 + 737), 0.001) && d2.win < 0.15, String(d2.win));
+  assert.ok(near(d2.share['big-5'] / d0.share['big-5'], 867 / 807, 0.01));
+  assert.ok(!displaySlots(off, pool, at, 'new').some((x) => x.id === 'disc-1'), 'a sold-out prize is not shown as winnable');
+  // the fixed chance cannot be mixed with the legacy «no prize» weight; out of range refused
+  assert.ok(checkCampaign({ ...storableDraft(draft), noPrizeWeight: 5 }).errors.length > 0);
+  assert.ok(checkCampaign({ ...storableDraft(draft), winPerMille: 1000 }).errors.length > 0);
+});
+
+test('terms: Arabic + English say the same rules as the Worker (dates, one per phone, > 5 / > 25, 60 minutes, no cash, delivery, limited); no store cost shown', () => {
+  const c = checkCampaign(storableDraft(draft)).campaign;
+  assert.equal(c.terms, DEC_TERMS);
+  assert.equal(c.termsEn, DEC_TERMS_EN);
+  for (const re of [/4 ديسمبر 2026 الساعة 02:44/, /10 ديسمبر 2026 الساعة 02:44/, /لفة ترحيبية واحدة/, /لكل رقم هاتف/, /أكثر من 5 د\.أ/, /أكثر من 25 د\.أ/, /60 دقيقة/, /لا تُجمع جائزتان/, /نقدًا/, /تسليم الطلب/, /الكميات محدودة/]) assert.match(DEC_TERMS, re);
+  for (const re of [/4 December 2026, 02:44/, /10 December 2026, 02:44/, /One welcome spin/, /per phone number/, /more than 5 JOD/, /more than 25 JOD/, /60 minutes/, /cannot be combined/, /cash/, /delivered/, /limited/]) assert.match(DEC_TERMS_EN, re);
+  // the rules the Worker enforces match the text
+  assert.equal(c.minOrderRule, 'gt');
+  assert.equal(c.openGiftsPerPhone, 1);
+  assert.deepEqual(c.prizes.filter((p) => p.type !== 'none').map((p) => [p.id, p.minOrderJod]), [['ship-1', 5], ['disc-1', 5], ['gift-2', 5], ['watch-1', 25], ['toy-1', 25], ['big-5', 25]]);
+  // nothing about the store's cost reaches a customer: the terms, the labels and the public slots carry no cost
+  for (const t of [DEC_TERMS, DEC_TERMS_EN]) assert.doesNotMatch(t, /تكلف|cost/i);
+  assert.ok(!c.prizes.some((p) => /تكلف|3 د/.test(p.label)));
+  const pub = displaySlots({ ...c, active: true }, new Map(c.prizes.filter((p) => p.type !== 'none').map((p) => [p.id, p.quantity])), Date.parse('2026-12-05T10:00:00Z'), 'new');
+  for (const x of pub) assert.ok(!('unitCostJod' in x) && !('costMils' in x) && !('budget' in x), x.id);
+  assert.equal(pub.find((x) => x.id === 'big-5').valueJod, 5, 'the customer sees the sale value 5, never the cost 3');
 });
 
 test('checkout: «أكثر من 5» — exactly 5.00 is below (nothing missing in money, but not enough); 5.01 applies; the text says «أكثر من»', () => {

@@ -39,8 +39,8 @@ export type WheelSpin = {
 };
 /** campaignId / startsAt: sent by a Worker that knows them (newer Worker) — they tell a NEW campaign from the old one
  *  even when its prizes are the same; absent = older Worker (the popup then uses the prizes' fingerprint) */
-export type WheelPublic = { campaign: string; slots: WheelSlot[]; minOrderJod: number | null; prizeHoldMinutes: number; terms: string; campaignId?: string | null; startsAt?: string | null };
-export type WheelState = { campaign: string; minOrderJod: number | null; terms: string; prizeHoldMinutes: number; chancesLeft: number; spins: WheelSpin[]; slots: WheelSlot[]; previousDelivered: boolean | null;
+export type WheelPublic = { campaign: string; slots: WheelSlot[]; minOrderJod: number | null; prizeHoldMinutes: number; terms: string; termsEn?: string; giftOnCancel?: 'return' | 'expire'; campaignId?: string | null; startsAt?: string | null };
+export type WheelState = { campaign: string; minOrderJod: number | null; terms: string; termsEn?: string; prizeHoldMinutes: number; chancesLeft: number; spins: WheelSpin[]; slots: WheelSlot[]; previousDelivered: boolean | null;
   // where the account stands for a second-order prize (Worker's reading): none | pending | one_delivered | past
   secondOrder: string | null; secondOrderHours: number };
 /**
@@ -151,7 +151,7 @@ const slotsOf = (v: unknown) => (Array.isArray(v) ? v.map(slotOf).filter(Boolean
 
 export const fetchWheelPublic = (workerUrl: string, deps: SubmitDeps) =>
   call<WheelPublic>('/wheel/public', 'GET', null, workerUrl, deps, (b) => ({
-    campaign: String(b.campaign || ''), slots: slotsOf(b.slots), minOrderJod: nOrNull(b.minOrderJod), prizeHoldMinutes: nOrNull(b.prizeHoldMinutes) || DEFAULT_HOLD_MINUTES, terms: typeof b.terms === 'string' ? b.terms : '',
+    campaign: String(b.campaign || ''), slots: slotsOf(b.slots), minOrderJod: nOrNull(b.minOrderJod), prizeHoldMinutes: nOrNull(b.prizeHoldMinutes) || DEFAULT_HOLD_MINUTES, terms: typeof b.terms === 'string' ? b.terms : '', termsEn: typeof b.termsEn === 'string' ? b.termsEn : '', giftOnCancel: b.giftOnCancel === 'return' ? 'return' : 'expire',
     campaignId: typeof b.campaignId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(b.campaignId) ? b.campaignId : null,
     startsAt: typeof b.startsAt === 'string' && b.startsAt.length <= 40 ? b.startsAt : null,
   }), { anonymous: true });
@@ -178,7 +178,7 @@ export function takePrefetchedWheelPublic(): Promise<WheelResult<WheelPublic>> |
 export const fetchWheelState = (idToken: string | null, workerUrl: string, deps: SubmitDeps) =>
   call<WheelState>('/wheel/state', 'GET', idToken, workerUrl, deps, (b) => ({
     campaign: String(b.campaign || ''), minOrderJod: typeof b.minOrderJod === 'number' ? b.minOrderJod : null,
-    terms: typeof b.terms === 'string' ? b.terms : '', prizeHoldMinutes: nOrNull(b.prizeHoldMinutes) || DEFAULT_HOLD_MINUTES, chancesLeft: Math.max(0, Number(b.chancesLeft) || 0),
+    terms: typeof b.terms === 'string' ? b.terms : '', termsEn: typeof b.termsEn === 'string' ? b.termsEn : '', prizeHoldMinutes: nOrNull(b.prizeHoldMinutes) || DEFAULT_HOLD_MINUTES, chancesLeft: Math.max(0, Number(b.chancesLeft) || 0),
     spins: (Array.isArray(b.spins) ? b.spins : []).map(spinOf).filter(Boolean) as WheelSpin[],
     slots: slotsOf(b.slots), previousDelivered: typeof b.previousDelivered === 'boolean' ? b.previousDelivered : null,
     secondOrder: typeof b.secondOrder === 'string' ? b.secondOrder : null, secondOrderHours: nOrNull(b.secondOrderHours) || SECOND_ORDER_HOURS,

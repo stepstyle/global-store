@@ -153,6 +153,7 @@ export default function WheelAdmin() {
               <div><label className={lbl}>الميزانية القصوى (د.أ)</label><input type="number" min="0" step="1" className={field} value={draft.budgetJod} onChange={(e) => setC({ budgetJod: numIn(e.target.value) })} data-testid="wheel-admin-budget" /></div>
               <div><label className={lbl}>سقف التكلفة لكل 100 طلب مُسلَّم (د.أ)</label><input type="number" min="0" step="0.5" className={field} value={draft.budgetPer100Jod ?? 12} onChange={(e) => setC({ budgetPer100Jod: numIn(e.target.value) })} data-testid="wheel-admin-per100" /></div>
               <div><label className={lbl}>رصيد افتتاحي قبل أول التسليمات (د.أ)</label><input type="number" min="0" step="0.5" className={field} value={draft.budgetStartJod ?? 0} onChange={(e) => setC({ budgetStartJod: numIn(e.target.value) })} data-testid="wheel-admin-start" /></div>
+              <div><label className={lbl}>احتمال الفوز الثابت (%) — من الجوائز المفعّلة؛ يحدده الخادم</label><input type="number" min="0.1" max="99.9" step="0.1" className={field} value={typeof draft.winPerMille === 'number' ? draft.winPerMille / 10 : ''} placeholder="بالأوزان" onChange={(e) => { const v = e.target.value.trim(); setC({ winPerMille: v === '' ? null : Math.round(Number(v) * 10) }); }} data-testid="wheel-admin-win" /></div>
               <div><label className={lbl}>صلاحية الجائزة غير المستخدمة</label><p className={`${field} bg-slate-50 text-slate-700`} data-testid="wheel-admin-hold">{data.prizeHoldMinutes ?? 60} دقيقة من لحظة اللفة — بعدها تنتهي ويعود حجزها تلقائيًا (إعداد الخادم WHEEL_PRIZE_HOLD_MINUTES)</p></div>
               <div><label className={lbl}>جوائز مفتوحة لكل رقم هاتف</label><input type="number" min="1" className={field} value={draft.openGiftsPerPhone ?? 1} onChange={(e) => setC({ openGiftsPerPhone: numIn(e.target.value) })} /></div>
               <div><label className={lbl}>عند إلغاء الطلب</label>
@@ -164,6 +165,7 @@ export default function WheelAdmin() {
               <div className="flex items-end"><label className="flex items-center gap-2 text-sm font-bold"><input type="checkbox" checked={draft.freeFirstChance !== false} onChange={(e) => setC({ freeFirstChance: e.target.checked })} /> لفة ترحيبية لكل حساب جديد</label></div>
             </div>
             <div className="mt-3"><label className={lbl}>الشروط التي يراها الزبون</label><textarea className={`${field} min-h-[70px]`} maxLength={2000} value={draft.terms || ''} onChange={(e) => setC({ terms: e.target.value })} /></div>
+            <div className="mt-3"><label className={lbl}>الشروط بالإنجليزية (للواجهة الإنجليزية)</label><textarea dir="ltr" className={`${field} min-h-[70px]`} maxLength={2000} value={draft.termsEn || ''} onChange={(e) => setC({ termsEn: e.target.value })} data-testid="wheel-admin-terms-en" /></div>
           </section>
 
           <section className="rounded-3xl border border-slate-200 bg-white p-5">
