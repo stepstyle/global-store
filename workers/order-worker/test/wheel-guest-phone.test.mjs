@@ -33,7 +33,8 @@ const PRODUCTS = { 'p-3': { name: 'منتج 3', price: 3, stock: 20 }, 'p-5': { 
 const NONES = [1, 2, 3].map((i) => ({ id: `none-${i}`, type: 'none', label: 'حظ أوفر', weight: 0 }));
 const DISC = { id: 'disc-1', type: 'discount', label: 'خصم دينار', valueJod: 1, minOrderJod: 5, weight: 1, quantity: 5, unitCostJod: 1 };
 const SECOND = { id: 'second-4', type: 'discount', label: 'خصم 4 على الطلب الثاني', valueJod: 4, minOrderJod: 15, appliesTo: 'next_order', weight: 1, quantity: 5, unitCostJod: 4 };
-const NOTHING = [{ id: 'none-1', type: 'none', label: 'حظ أوفر', weight: 1 }, { id: 'none-2', type: 'none', label: 'حظ أوفر', weight: 0 }, { id: 'none-3', type: 'none', label: 'حظ أوفر', weight: 0 }];
+// a real prize still exists (else the campaign is shown as EXHAUSTED) but «حظ أوفر» is all but certain (1 in a million)
+const NOTHING = [{ ...DISC, weight: 1 }, { id: 'none-1', type: 'none', label: 'حظ أوفر', weight: 1_000_000 }, { id: 'none-2', type: 'none', label: 'حظ أوفر', weight: 0 }, { id: 'none-3', type: 'none', label: 'حظ أوفر', weight: 0 }];
 const campaign = (prizes, extra = {}) => ({
   active: true, minOrderJod: 5, budgetJod: 500, giftOnCancel: 'return', prizeValidDays: 7,
   startsAt: '2026-01-01T00:00:00Z', endsAt: '2099-01-01T00:00:00Z', terms: 'شروط تجريبية', prizes, ...extra,
@@ -254,3 +255,4 @@ test('GP10 the browser\'s view of its ticket follows the prize: usable after a r
   for (const s of ['processing', 'shipped', 'delivered']) assert.equal((await setStatus(o2.id, s)).status, 200, s);
   assert.equal((await st()).status, 'consumed');
 });
+
