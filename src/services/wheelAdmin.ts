@@ -210,15 +210,16 @@ export function launchCampaign(now: Date = new Date()): AdminCampaign {
 // ------------------------------------------------------------------ DECEMBER 2026 AD CAMPAIGN (owner 2026-12-03)
 /**
  * The Meta ad period (owner 2026-12-03): 4 Dec 2026 02:44 -> 10 Dec 2026 02:44, Jordan time (UTC+3 all year).
- * 9 segments in the owner's order. CASH cap 15 JOD (discounts, the 2-JOD gift, the 5-JOD prize, free delivery): the
- * quantities x cost below add up to EXACTLY 15, so an overspend is impossible (the Worker refuses a campaign whose cash
+ * 9 segments in the owner's order. CASH cap 15 JOD (discounts, the 2-JOD gift, the 5-JOD gift at its 3-JOD cost, free delivery):
+ * quantities x cost below add up to 13 (<= 15), so an overspend is impossible (the Worker refuses a campaign whose cash
  * prizes exceed the cap, and every spin holds its cost on the version it read). The watch and the toy are IN-KIND:
  * outside the 15 JOD, recorded at their real cost in their own counters, limited by their quantity.
  * Minimums «أكثر من»: regular > 5 JOD, watch / toy / 5-JOD prize > 25 JOD (products, before the prize, no delivery).
  * A DRAFT for the owner, saved only when the owner presses save:
  *   - inactive (the owner activates it);
- *   - slot 8: its type (discount or gift worth 5 JOD) is NOT decided — inactive, and saving is blocked until chosen;
- *   - watch / toy: their real cost is unknown — the Worker refuses to save an in-kind gift at cost 0.
+ *   - slot 8 (owner 2026-12-03 final): a GIFT sold at 5 JOD, its cost to the store 3 JOD — 3 JOD held from the 15 at the win;
+ *   - watch / toy: their real cost is not confirmed yet — they are saved switched OFF (the Worker never draws an in-kind
+ *     gift without a confirmed cost > 0, so nothing is recorded at 0); the rest of the campaign can be saved and run.
  * Chances (per 1000 spins, the same for every tier: guests always draw as new customers): see DEC_PLAN.
  */
 export const DEC_BUDGET_JOD = 15;
@@ -232,7 +233,7 @@ export const DEC_PLAN: Array<{ slot: AdminSlot; perMille: number }> = [
   { slot: { id: 'gift-2', type: 'gift', label: 'هدية بقيمة دينارين', icon: '🎁', valueJod: 2, unitCostJod: 2, minOrderJod: 5, quantity: 2, weight: 0 }, perMille: 12 },
   { slot: { id: 'watch-1', type: 'gift', label: 'هدية ساعة', icon: '⌚', valueJod: 0, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind' }, perMille: 4 },
   { slot: { id: 'toy-1', type: 'gift', label: 'هدية لعبة', icon: '🧸', valueJod: 0, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind' }, perMille: 4 },
-  { slot: { id: 'big-5', type: 'discount', label: 'جائزة 5 دنانير', icon: '💰', valueJod: 5, unitCostJod: 5, minOrderJod: 25, quantity: 1, weight: 0, typePending: true }, perMille: 2 },
+  { slot: { id: 'big-5', type: 'gift', label: 'هدية بقيمة 5 دنانير', icon: '🎁', valueJod: 5, unitCostJod: 3, minOrderJod: 25, quantity: 1, weight: 0 }, perMille: 2 },
   { slot: { id: 'none-3', type: 'none', label: 'حظ أوفر', weight: 0 }, perMille: 317 },
 ];
 export const DEC_TERMS = 'حملة دولاب الجوائز من 4 ديسمبر 2026 الساعة 02:44 حتى 10 ديسمبر 2026 الساعة 02:44 بتوقيت الأردن. لفة واحدة لكل زائر، وجائزة واحدة لكل رقم هاتف خلال الحملة. الجوائز العادية لطلب قيمة منتجاته أكثر من 5 د.أ، والساعة واللعبة وجائزة الـ5 دنانير لطلب قيمة منتجاته أكثر من 25 د.أ (قبل خصم الجائزة ودون رسوم التوصيل). الجائزة صالحة 60 دقيقة من لحظة اللفة، ولا تُجمع جائزتان ولا تُستبدل نقدًا. التوصيل المجاني لا يُمنح لطلب توصيله مجاني أصلًا. تُثبَّت الجائزة عند تسليم الطلب، والطلب الملغى يعيدها خلال صلاحيتها. الكميات محدودة وتنتهي بنفادها.';
@@ -241,8 +242,9 @@ export function decCampaign(): AdminCampaign {
   const prizes = DEC_PLAN.map(({ slot, perMille }): AdminSlot => {
     const w = { new: perMille, returning: perMille, loyal: perMille };
     if (slot.type === 'none') return { ...slot, weight: perMille, weights: w, active: true };
-    // slot 8 (type not decided) inactive; in-kind gifts: cost unknown -> not confirmed (the owner fills it)
-    return { ...slot, weight: perMille, weights: w, appliesTo: 'this_order', active: !slot.typePending, costConfirmed: slot.budget !== 'inkind' };
+    // in-kind gifts (watch / toy): cost not confirmed -> OFF until the owner enters + confirms it and switches them on
+    const inkind = slot.budget === 'inkind';
+    return { ...slot, weight: perMille, weights: w, appliesTo: 'this_order', active: !slot.typePending && !inkind, costConfirmed: !inkind };
   });
   return {
     active: false, minOrderJod: 5, minOrderRule: 'gt', budgetJod: DEC_BUDGET_JOD, budgetStartJod: DEC_BUDGET_JOD, budgetPer100Jod: 0,

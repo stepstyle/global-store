@@ -320,7 +320,14 @@ export function checkCampaign(raw) {
     const budget = p.budget === undefined || p.budget === null ? 'cash' : p.budget;
     if (!BUDGETS.includes(budget)) { fail(`${at}: نوع الميزانية غير صالح`); continue; }
     if (budget === 'inkind' && type !== 'gift') { fail(`${at}: «هدية عينية خارج الميزانية» متاحة للهدايا فقط`); continue; }
-    if (budget === 'inkind' && !(unitCostJod > 0)) { fail(`${at}: الهدية العينية تحتاج تكلفتها الفعلية على المكتبة (لا تُسجَّل صفرًا)`); continue; }
+    // owner 2026-12-03 (final): an in-kind gift whose REAL cost is not entered (> 0) AND confirmed does not block saving the
+    // rest of the campaign — it is saved switched OFF (never drawn, never shown, so nothing is ever recorded at cost 0);
+    // the owner enters + confirms the cost, then switches it on.
+    const costPending = budget === 'inkind' && !(unitCostJod > 0 && p.costConfirmed === true);
+    if (costPending) {
+      display.active = false;
+      warnings.push(`${at} «${label}»: متوقفة حتى إدخال تكلفتها الفعلية على المكتبة وتأكيدها (لا تُسجَّل صفرًا)، ثم تفعيلها`);
+    }
     if (budget === 'inkind') worstCaseInkind += quantity * unitCostJod;
     else worstCaseCost += quantity * unitCostJod;
     prizes.push({ ...display, quantity, unitCostJod, valueJod: valueJod ?? 0, minOrderJod: pMin, appliesTo, productId, variantId, validDays, budget });
@@ -329,8 +336,8 @@ export function checkCampaign(raw) {
     if (value >= 4 && pMin < BIG_PRIZE_SUGGESTED_MIN_JOD) warnings.push(`${at} «${label}»: قيمتها ${value} د.أ وحدّها الأدنى ${pMin} د.أ فقط — قد تسبب خسارة؛ يُقترح ${BIG_PRIZE_SUGGESTED_MIN_JOD} د.أ`);
     if (type === 'free_delivery' && valueJod > 3) warnings.push(`${at} «${label}»: سقف التوصيل المجاني ${valueJod} د.أ أعلى من أغلى توصيل حالي (3 د.أ)`);
     if (pMin > 0 && value / pMin > 0.4) warnings.push(`${at} «${label}»: قيمة الجائزة ${Math.round((value / pMin) * 100)}% من الحد الأدنى للطلب`);
-    if (active && TIERS.some((t) => display.weights[t] > 0) && p.costConfirmed !== true) warnings.push(`${at} «${label}»: تكلفتها الفعلية غير مؤكدة (${unitCostJod} د.أ مُدخلة) — لا تُعتمد الأوزان قبل تأكيدها`);
-    if (quantity === 0 && active && TIERS.some((t) => display.weights[t] > 0)) warnings.push(`${at} «${label}»: الكمية 0 — لن تظهر على الدولاب`);
+    if (display.active && TIERS.some((t) => display.weights[t] > 0) && p.costConfirmed !== true) warnings.push(`${at} «${label}»: تكلفتها الفعلية غير مؤكدة (${unitCostJod} د.أ مُدخلة) — لا تُعتمد الأوزان قبل تأكيدها`);
+    if (quantity === 0 && display.active && TIERS.some((t) => display.weights[t] > 0)) warnings.push(`${at} «${label}»: الكمية 0 — لن تظهر على الدولاب`);
     if (pEnds !== null && Number.isFinite(endsAt) && pEnds > endsAt) warnings.push(`${at} «${label}»: تاريخ انتهائها بعد نهاية الحملة`);
     // owner's rule: the second-order discount only on products of 15 JOD or more
     if (appliesTo === 'next_order' && pMin < BIG_PRIZE_SUGGESTED_MIN_JOD) fail(`${at} «${label}»: خصم الطلب الثاني يتطلب حدًا أدنى ${BIG_PRIZE_SUGGESTED_MIN_JOD} د.أ على الأقل`);

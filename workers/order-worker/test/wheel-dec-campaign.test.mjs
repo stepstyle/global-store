@@ -43,14 +43,15 @@ const PRODUCTS = {
   'p-watch': { name: 'ساعة', price: 9, stock: 1 },
   'p-toy-out': { name: 'لعبة نفدت', price: 7, stock: 0 },
 };
-// the December campaign as the dashboard template builds it (src/services/wheelAdmin.ts decCampaign), slot 8 = discount
+// the December campaign as the dashboard template builds it (src/services/wheelAdmin.ts decCampaign) — owner's final
+// decision: slot 8 = a GIFT sold at 5 JOD, cost 3 JOD (from the 15); watch / toy costs here are EXAMPLE figures, confirmed
 const SLOTS = {
   ship: { id: 'ship-1', type: 'free_delivery', label: 'توصيل مجاني', valueJod: 3, unitCostJod: 3, minOrderJod: 5, quantity: 2, weight: 0 },
   disc: { id: 'disc-1', type: 'discount', label: 'خصم دينار', valueJod: 1, unitCostJod: 1, minOrderJod: 5, quantity: 2, weight: 0 },
   gift2: { id: 'gift-2', type: 'gift', label: 'هدية بقيمة دينارين', valueJod: 2, unitCostJod: 2, minOrderJod: 5, quantity: 1, weight: 0 },
-  watch: { id: 'watch-1', type: 'gift', label: 'هدية ساعة', valueJod: 0, unitCostJod: 4, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind' },
-  toy: { id: 'toy-1', type: 'gift', label: 'هدية لعبة', valueJod: 0, unitCostJod: 3, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind' },
-  big5: { id: 'big-5', type: 'discount', label: 'جائزة 5 دنانير', valueJod: 5, unitCostJod: 5, minOrderJod: 25, quantity: 1, weight: 0 },
+  watch: { id: 'watch-1', type: 'gift', label: 'هدية ساعة', valueJod: 0, unitCostJod: 4, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind', costConfirmed: true },
+  toy: { id: 'toy-1', type: 'gift', label: 'هدية لعبة', valueJod: 0, unitCostJod: 3, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind', costConfirmed: true },
+  big5: { id: 'big-5', type: 'gift', label: 'هدية بقيمة 5 دنانير', valueJod: 5, unitCostJod: 3, minOrderJod: 25, quantity: 1, weight: 0 },
 };
 const NONES = [1, 2, 3].map((i) => ({ id: `none-${i}`, type: 'none', label: 'حظ أوفر', weight: 0 }));
 /** the 9 segments; `win` = the ONE slot drawn for sure (weight 1, every other 0); none = only «حظ أوفر» */
@@ -114,25 +115,30 @@ async function ageSpin(spinId, minutes = 61) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------- rules
-test('DC01 the campaign check: 9 segments valid; cash prizes must fit in 15 JOD; in-kind gifts are outside it but need their REAL cost (never 0); in-kind only for gifts; unknown rule refused', () => {
+test('DC01 the campaign check: 9 segments valid; cash prizes must fit in 15 JOD; in-kind gifts are outside it, OFF until their REAL cost is confirmed (never 0, never blocking the rest); in-kind only for gifts; unknown rule refused', () => {
   const ok = checkCampaign(campaign(nine('none')));
   assert.deepEqual(ok.errors, []);
   assert.equal(ok.campaign.prizes.length, 9);
   assert.equal(ok.campaign.minOrderRule, 'gt');
   assert.equal(ok.campaign.prizes.filter((p) => p.type === 'none').length, 3);
-  // cash: 2x3 + 2x1 + 1x2 + 1x5 = 15 (fits); the in-kind 2x4 + 2x3 = 14 are NOT in the 15 — and reported
+  // cash: 2x3 + 2x1 + 1x2 + 1x3 (slot 8 gift at its cost) = 13 (fits); the in-kind 2x4 + 2x3 = 14 are NOT in the 15 — reported
   assert.ok(ok.warnings.some((w) => w.includes('الهدايا العينية') && w.includes('14')), ok.warnings.join(' | '));
-  // one more cash unit -> over the cap
-  const over = checkCampaign(campaign(nine('none', { disc: { quantity: 3 } })));
+  // slot 8 as a 5-JOD DISCOUNT costs 5 -> 15 (still fits); three more 1-JOD units -> 16, over the cap
+  assert.deepEqual(checkCampaign(campaign(nine('none', { big5: { type: 'discount', unitCostJod: 5 } }))).errors, []);
+  const over = checkCampaign(campaign(nine('none', { disc: { quantity: 5 } })));
   assert.ok(over.errors.some((e) => e.includes('يتجاوز الميزانية')), over.errors.join(' | '));
   // the SAME watch counted as cash -> over the cap (its cost is real either way)
   const cashWatch = checkCampaign(campaign(nine('none', { watch: { budget: 'cash' } })));
   assert.ok(cashWatch.errors.some((e) => e.includes('يتجاوز الميزانية')));
-  // in-kind with cost 0 -> refused (never recorded as free)
-  const free = checkCampaign(campaign(nine('none', { toy: { unitCostJod: 0 } })));
-  assert.ok(free.errors.some((e) => e.includes('تكلفتها الفعلية')), free.errors.join(' | '));
+  // in-kind with cost 0, or not confirmed -> saved but OFF (never drawn, so never recorded as free); the rest is valid
+  for (const toy of [{ unitCostJod: 0 }, { costConfirmed: false }]) {
+    const r = checkCampaign(campaign(nine('none', { toy })));
+    assert.deepEqual(r.errors, [], JSON.stringify(toy));
+    assert.equal(r.campaign.prizes.find((p) => p.id === 'toy-1').active, false, JSON.stringify(toy));
+    assert.ok(r.warnings.some((w) => w.includes('متوقفة حتى إدخال تكلفتها الفعلية')));
+  }
   // in-kind on a discount -> refused
-  const bad = checkCampaign(campaign(nine('none', { big5: { budget: 'inkind' } })));
+  const bad = checkCampaign(campaign(nine('none', { disc: { budget: 'inkind' } })));
   assert.ok(bad.errors.some((e) => e.includes('للهدايا فقط')));
   assert.ok(checkCampaign(campaign(nine('none'), { minOrderRule: 'more' })).errors.some((e) => e.includes('طريقة احتساب')));
   // older campaigns without the field keep «5 فأكثر»
@@ -207,7 +213,7 @@ test('DC04 free delivery: HELD at its cap (3 JOD — the fee is not known at the
   assert.equal(fake.body.code, 'PRICE_CHANGED');
 });
 
-test('DC05 the 2-JOD gift (cash) and the 5-JOD prize (25.01 needed): gift line added at 0; the big prize refused at 25.00, applied at 25.01; both from the 15 JOD', async () => {
+test('DC05 the 2-JOD gift and the 5-JOD GIFT (sold 5, cost 3; 25.01 needed): gift lines added at 0; the big one refused at 25.00, given at 25.01; held 2 + 3 (not 5) from the 15, spent at delivery', async () => {
   await seed(nine('gift2'));
   const t = newTicket();
   assert.equal((await gSpin(t)).body.result.prizeId, 'gift-2');
@@ -221,12 +227,19 @@ test('DC05 the 2-JOD gift (cash) and the 5-JOD prize (25.01 needed): gift line a
   await putDoc(`wheelCampaigns/${CID}`, campaign(nine('big5')));
   const t2 = newTicket();
   assert.equal((await gSpin(t2)).body.result.prizeId, 'big-5');
-  assert.deepEqual(await budget(), { held: 7000, spent: 0, ikHeld: 0, ikSpent: 0 });
-  const at25 = await place(guestOrder('p-25', { discount: 5, phone: '+962781112233' }), t2);
+  assert.deepEqual(await budget(), { held: 5000, spent: 0, ikHeld: 0, ikSpent: 0 }, '3 JOD held for slot 8, not 5');
+  const at25 = await place(guestOrder('p-25', { phone: '+962781112233' }), t2);
   assert.equal(at25.body.code, 'WHEEL_MIN_ORDER', at25.text);
   assert.equal(at25.body.minOrderJod, 25);
-  const ok = await place(guestOrder('p-2501', { discount: 5, phone: '+962781112233' }), t2);
+  const o2 = guestOrder('p-2501', { phone: '+962781112233' });
+  const ok = await place(o2, t2);
   assert.equal(ok.status, 200, ok.text);
+  const big = await getDecoded(`orders/${o2.id}`);
+  assert.equal(big.total, 26.01, 'nothing taken off the price: a gift line, not a discount');
+  assert.ok(big.items.some((i) => i.gift === true && i.price === 0));
+  assert.equal((await setStatus(o.id, 'delivered')).status, 200);
+  assert.equal((await setStatus(o2.id, 'delivered')).status, 200);
+  assert.deepEqual(await budget(), { held: 0, spent: 5000, ikHeld: 0, ikSpent: 0 }, 'spent 2 + 3 = 5 of the 15');
 });
 
 test('DC06 watch / toy = IN-KIND: refused at 25.00, given at 25.01; NOT taken from the 15 JOD — their real cost goes to the separate record (held at the win, spent on delivery); the cash budget is untouched', async () => {
