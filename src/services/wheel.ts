@@ -26,7 +26,12 @@ export type PrizeType = 'gift' | 'discount' | 'free_delivery' | 'none';
 /** how a prize minimum is met (the Worker's rule, fixed with the prize): 'gte' = X or more · 'gt' = MORE than X */
 export type MinRule = 'gte' | 'gt';
 const ruleOf = (v: unknown): MinRule => (v === 'gt' ? 'gt' : 'gte');
-export type WheelSlot = { id: string; type: PrizeType; label: string; description: string; icon: string; color: string | null; imageUrl: string; valueJod: number; minOrderJod: number; minOrderRule?: MinRule; appliesTo: 'this_order' | 'next_order'; chance: number | null };
+export type WheelSlot = { id: string; type: PrizeType; label: string; description: string; icon: string; color: string | null; imageUrl: string; valueJod: number; minOrderJod: number; minOrderRule?: MinRule; appliesTo: 'this_order' | 'next_order'; chance: number | null;
+  /** open = can be won now · unavailable = not switched on · sold_out = nothing left (never drawn, chance 0) */
+  state: SlotState };
+export type SlotState = 'open' | 'unavailable' | 'sold_out';
+/** a segment the Worker can draw now (older Workers send no state: everything they send can be drawn) */
+export const slotOpen = (s: Pick<WheelSlot, 'state'>) => s.state === 'open';
 export type WheelSpin = {
   spinId: string; n: number; prizeId: string; label: string; status: string; orderId: string | null;
   type: PrizeType; valueJod: number; minOrderJod: number | null; minOrderRule?: MinRule; appliesTo: 'this_order' | 'next_order'; description: string; expiresAt: string | null;
@@ -132,6 +137,7 @@ export const slotOf = (s: any): WheelSlot | null =>
         imageUrl: typeof s.imageUrl === 'string' && /^https:\/\//.test(s.imageUrl) ? s.imageUrl : '',
         valueJod: n0(s.valueJod), minOrderJod: n0(s.minOrderJod), minOrderRule: ruleOf(s.minOrderRule), appliesTo: appliesOf(s.appliesTo),
         chance: typeof s.chance === 'number' && s.chance >= 0 && s.chance <= 1 ? s.chance : null,
+        state: s.state === 'unavailable' || s.state === 'sold_out' ? s.state : 'open',
       }
     : null;
 

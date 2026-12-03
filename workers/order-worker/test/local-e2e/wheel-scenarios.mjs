@@ -445,7 +445,7 @@ export function buildWheelScenarios(ctx) {
       assert.equal(sp.status, 'issued', 'cancelled order: the prize is not consumed');
       assert.equal(sp.orderId, null);
     }],
-    ['WU06', 'ADMIN wheel tab: a customer gets "not an admin" from the SERVER; the admin sees the slots with their share, edits a weight + minimum, sees the loss warning, saves; visitors see the new wheel; setting the quantity to what is used makes the prize disappear', async (t) => {
+    ['WU06', 'ADMIN wheel tab: a customer gets "not an admin" from the SERVER; the admin sees the slots with their share, edits a weight + minimum, sees the loss warning, saves; visitors see the new wheel; setting the quantity to what is used makes the prize show «نفدت» (grey, 0%, never drawn) in its place', async (t) => {
       await ctx.setCampaign([{ id: 'disc-1', type: 'discount', label: 'خصم دينار', valueJod: 1, minOrderJod: 5, weight: 1, quantity: 3 }, ...NONES]);
       const email = 'wheel.notadmin@example.invalid';
       const pw = 'Test-pass-12345';
@@ -494,7 +494,7 @@ export function buildWheelScenarios(ctx) {
       assert.equal(d.minOrderJod, 6, 'minimum saved');
       assert.equal(c.prizes.length, 5, 'five prizes saved');
       assert.equal((await get(`wheelPool/${WHEEL_CAMPAIGN_ID}_gift-1`))?.remaining, 2, 'gift pool 2');
-      // quantity 3 -> 0 (none used): the prize disappears for visitors
+      // quantity 3 -> 0 (none used): visitors see the prize «نفدت», grey, in its place
       await t.evaluate(`(() => { ${SET_VAL} setVal(document.querySelector('[data-testid=wheel-admin-slot][data-slot-id="disc-1"] [data-testid=wheel-admin-qty]'), '0'); return true; })()`);
       await t.evaluate(`document.querySelector('[data-testid=wheel-admin-save]').click(); true`);
       await until(async () => (await get(`wheelPool/${WHEEL_CAMPAIGN_ID}_disc-1`))?.remaining === 0, 20_000, 'saved again: pool emptied');
@@ -517,7 +517,8 @@ export function buildWheelScenarios(ctx) {
       await t.navigate(`${ctx.base}/?r=${Date.now()}#/`);
       await t.waitFor(`!!document.querySelector('[data-testid=wheel-popup] [data-testid=wheel-segment]')`, 25_000, 'visitor popup');
       const segs = await t.evaluate(`[...document.querySelectorAll('[data-testid=wheel-segment]')].map((s) => s.dataset.slotId)`);
-      assert.ok(!segs.includes('disc-1'), `sold-out prize hidden: ${segs}`);
+      const disc = await t.evaluate(`(() => { const g = document.querySelector('[data-testid=wheel-segment][data-slot-id="disc-1"]'); return g ? [g.dataset.slotState, g.textContent.includes('نفدت')] : null; })()`);
+      assert.deepEqual(disc, ['sold_out', true], `sold-out prize: grey «نفدت» in its place: ${segs}`);
       assert.ok(segs.includes('gift-1'), `new prize shown: ${segs}`);
     }],
     ['WU07', 'PHONE (390x844, touch): first-visit popup fits (no horizontal scroll), close and spin buttons large enough to tap, wheel inside the screen; checkout prize box usable without horizontal scroll', async (t) => {

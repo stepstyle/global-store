@@ -65,7 +65,8 @@ test('draw: weights respected (big sample), "حظ أوفر" returns ITS segment 
   assert.deepEqual(Object.keys(seen).sort(), ['a', 'none-1', 'none-2']);
   assert.ok(Math.abs(seen.a / n - 0.25) < 0.02, JSON.stringify(seen));
   assert.ok(Math.abs(seen['none-1'] / n - 0.5) < 0.02, JSON.stringify(seen));
-  assert.deepEqual(displaySlots(c, rem).map((s) => s.id), ['a', 'none-1', 'none-2']);
+  // the wheel keeps EVERY segment in its place (owner 2026-12-03); the ones that cannot be won say why, with chance 0
+  assert.deepEqual(displaySlots(c, rem).map((s) => [s.id, s.state, s.chance === 0]), [['a', 'open', false], ['none-1', 'open', false], ['none-2', 'open', false], ['gone', 'sold_out', true], ['off', 'unavailable', true], ['later', 'unavailable', true]]);
   assert.equal(slotDrawable(c.prizes[0], new Map([['a', 0]]), Date.now()), false);
   // exact mapping of the random number to the slots (deterministic rand)
   assert.equal(drawPrize(c, rem, () => 0), 'a');

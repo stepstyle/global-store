@@ -39,7 +39,7 @@ test('dates = the Meta ad period: 4 Dec 2026 02:44 -> 10 Dec 2026 02:44, Jordan 
   assert.equal(campaignOpen(c, Date.parse('2026-12-09T23:44:00Z')).code, 'CAMPAIGN_ENDED', '10 Dec 02:44 Amman');
 });
 
-test('watch / toy costs unconfirmed do NOT block the campaign: saved, but they are OFF (never drawn, never shown, nothing at 0)', () => {
+test('watch / toy costs unconfirmed do NOT block the campaign: saved, but they are OFF (never drawn, shown grey «غير متاحة حاليًا» at 0%, nothing at 0)', () => {
   const raw = checkCampaign(storableDraft(draft));
   assert.deepEqual(raw.errors, [], 'the rest of the campaign can be saved');
   assert.equal(raw.warnings.filter((w) => w.includes('متوقفة حتى إدخال تكلفتها الفعلية')).length, 2, raw.warnings.join(' | '));
@@ -47,8 +47,9 @@ test('watch / toy costs unconfirmed do NOT block the campaign: saved, but they a
   assert.equal(c.prizes.find((p) => p.id === 'watch-1').active, false);
   const pool = new Map(c.prizes.filter((p) => p.type !== 'none').map((p) => [p.id, p.quantity]));
   const shown = displaySlots(c, pool, Date.parse('2026-12-05T10:00:00Z'), 'new');
-  assert.ok(!shown.some((s) => s.id === 'watch-1' || s.id === 'toy-1'), 'not shown as winnable');
-  assert.deepEqual(shown.filter((s) => s.type !== 'none').map((s) => s.id).sort(), ['big-5', 'disc-1', 'gift-2', 'ship-1']);
+  assert.deepEqual(shown.map((s) => s.id), ['ship-1', 'disc-1', 'none-1', 'none-2', 'gift-2', 'watch-1', 'toy-1', 'big-5', 'none-3'], 'the 9 segments, in place');
+  for (const id of ['watch-1', 'toy-1']) { const x = shown.find((s) => s.id === id); assert.deepEqual([x.state, x.chance], ['unavailable', 0], id); }
+  assert.deepEqual(shown.filter((s) => s.type !== 'none' && s.state === 'open').map((s) => s.id).sort(), ['big-5', 'disc-1', 'gift-2', 'ship-1']);
   // even if someone ticks "active" without a confirmed cost (> 0), the Worker keeps it off
   const forced = checkCampaign(storableDraft({ ...draft, prizes: draft.prizes.map((p) => (p.id === 'watch-1' ? { ...p, active: true, unitCostJod: 4 } : p.id === 'toy-1' ? { ...p, active: true, costConfirmed: true } : p)) })).campaign;
   assert.equal(forced.prizes.find((p) => p.id === 'watch-1').active, false, 'cost entered but not confirmed');
@@ -146,7 +147,10 @@ test('15% to win, FIXED on the server over the prizes switched ON: watch / toy o
   const d2 = exactDraw(off, pool, at);
   assert.ok(near(d2.win, 70 / (70 + 737), 0.001) && d2.win < 0.15, String(d2.win));
   assert.ok(near(d2.share['big-5'] / d0.share['big-5'], 867 / 807, 0.01));
-  assert.ok(!displaySlots(off, pool, at, 'new').some((x) => x.id === 'disc-1'), 'a sold-out prize is not shown as winnable');
+  const soldOut = displaySlots(off, pool, at, 'new');
+  assert.equal(soldOut.length, 9, 'still 9 segments');
+  assert.deepEqual(((x) => [x.state, x.chance])(soldOut.find((x) => x.id === 'disc-1')), ['sold_out', 0], 'a sold-out prize: «نفدت», 0%, never drawn');
+  assert.ok(!('disc-1' in d2.share));
   // the fixed chance cannot be mixed with the legacy «no prize» weight; out of range refused
   assert.ok(checkCampaign({ ...storableDraft(draft), noPrizeWeight: 5 }).errors.length > 0);
   assert.ok(checkCampaign({ ...storableDraft(draft), winPerMille: 1000 }).errors.length > 0);
@@ -183,4 +187,26 @@ test('checkout: «أكثر من 5» — exactly 5.00 is below (nothing missing i
   const big = { ...p, valueJod: 5, minOrderJod: 25 };
   assert.equal(prizeEffect(big, cart(25)).state, 'below_min');
   assert.equal(prizeEffect(big, cart(25.01)).state, 'applies');
+});
+
+test('9 segments always, in their place: grey ones are NEVER drawn (exact, every rand), the pointer can only land on an open one; nothing left -> 0% for every prize, no 15% shown', () => {
+  const at = Date.parse('2026-12-05T10:00:00Z');
+  const c = checkCampaign({ ...storableDraft(draft), active: true }).campaign;
+  const pool = new Map(c.prizes.filter((p) => p.type !== 'none').map((p) => [p.id, p.quantity]));
+  pool.set('gift-2', 0);
+  const shown = displaySlots(c, pool, at, 'new');
+  assert.deepEqual(shown.map((x) => x.id), ['ship-1', 'disc-1', 'none-1', 'none-2', 'gift-2', 'watch-1', 'toy-1', 'big-5', 'none-3']);
+  const open = new Set(shown.filter((x) => x.state === 'open').map((x) => x.id));
+  const d = exactDraw(c, pool, at);
+  for (const id of Object.keys(d.share)) assert.ok(open.has(id), `drawn ${id} must be an open segment`);
+  for (const x of shown) if (x.state !== 'open') assert.equal(x.chance, 0, x.id);
+  // the chances shown add up to 100% (no equal-size illusion: the list carries the real ones)
+  assert.ok(Math.abs(shown.reduce((t, x) => t + x.chance, 0) - 1) < 0.005);
+  // every prize gone or off: nothing can be won -> every prize 0%, «حظ أوفر» 100% (never a misleading 15%)
+  for (const id of ['ship-1', 'disc-1', 'big-5']) pool.set(id, 0);
+  const none = displaySlots(c, pool, at, 'new');
+  assert.equal(none.length, 9);
+  assert.ok(none.filter((x) => x.type !== 'none').every((x) => x.state !== 'open' && x.chance === 0));
+  assert.ok(Math.abs(none.filter((x) => x.type === 'none').reduce((t, x) => t + x.chance, 0) - 1) < 0.005);
+  assert.equal(exactDraw(c, pool, at).win, 0);
 });

@@ -161,7 +161,7 @@ export const secondOrderFields = (t) => ({
 /** the campaign as this account can win it: second-order prizes it can never use are not drawn (nor shown) */
 export const campaignFor = (campaign, sst, cfg, now) => (!campaign || !campaign.prizes.some(isSecondOrderPrize) || !sst || secondOrderTerms(cfg, campaign, sst, now)
   ? campaign
-  : { ...campaign, prizes: campaign.prizes.map((p) => (isSecondOrderPrize(p) ? { ...p, active: false } : p)) });
+  : { ...campaign, prizes: campaign.prizes.map((p) => (isSecondOrderPrize(p) ? { ...p, active: false, forOthers: true } : p)) });
 
 /**
  * How long a won, not-yet-used prize stays valid: WHEEL_PRIZE_HOLD_MINUTES (owner's rule: 60 minutes from the spin).
@@ -425,22 +425,31 @@ export function drawPrize(campaign, remainingById, rand, now = Date.now(), tier 
 }
 
 /**
- * What a visitor sees on the wheel: ONLY prizes that can be drawn now FOR THEIR TIER (never a prize that cannot be won),
- * and every active "حظ أوفر" segment (the owner's three visible segments), whatever its weight.
+ * What a visitor sees on the wheel (owner 2026-12-03): EVERY segment of the campaign, in its place and order — the
+ * wheel keeps its 9 segments. Each one says whether it can be won NOW:
+ *   state 'open'        can be drawn now (its real chance in `chance`); every active «حظ أوفر» segment
+ *   state 'unavailable' not switched on (e.g. a watch / toy whose real cost is not confirmed), or outside its own dates
+ *   state 'sold_out'    switched on but nothing left to give (quantity, product stock or campaign budget)
+ * A segment that is not 'open' has chance 0 and can NEVER be drawn (drawPrize uses slotDrawable only), so the pointer
+ * never stops on it. NOT on this customer's wheel at all: a prize with weight 0 for their tier (meant for other tiers, or
+ * a slot kept at weight 0 everywhere), and a prize this account can never use (forOthers: second-order prize past it).
  */
 export function displaySlots(campaign, remainingById, now = Date.now(), tier = 'new') {
   if (!campaign) return [];
-  const shown = (p) => (p.type === 'none'
-    ? p.active && (p.startsAt === null || now >= p.startsAt) && (p.endsAt === null || now < p.endsAt)
-    : slotDrawable(p, remainingById, now, tier));
+  const inDates = (p) => (p.startsAt === null || now >= p.startsAt) && (p.endsAt === null || now < p.endsAt);
+  const shown = (p) => (p.type === 'none' ? p.active && inDates(p) : tierWeight(p, tier) > 0 && !p.forOthers);
   // the REAL chance of each segment for this customer (honesty: segments are drawn the same size, chances are not)
   const drawable = campaign.prizes.filter((p) => slotDrawable(p, remainingById, now, tier));
   const total = drawable.reduce((s, p) => s + tierWeight(p, tier), 0) + (campaign.noPrizeWeight || 0);
-  return campaign.prizes.filter(shown).map((p) => ({
-    id: p.id, type: p.type, label: p.label, description: p.description, icon: p.icon, color: p.color, imageUrl: p.imageUrl,
-    valueJod: p.valueJod, minOrderJod: p.minOrderJod, minOrderRule: campaign.minOrderRule || 'gte', appliesTo: p.appliesTo,
-    chance: total > 0 && drawable.includes(p) ? Math.round((tierWeight(p, tier) / total) * 1000) / 1000 : 0,
-  }));
+  return campaign.prizes.filter(shown).map((p) => {
+    const can = drawable.includes(p);
+    const state = p.type === 'none' || can ? 'open' : p.active && inDates(p) && tierWeight(p, tier) > 0 ? 'sold_out' : 'unavailable';
+    return {
+      id: p.id, type: p.type, label: p.label, description: p.description, icon: p.icon, color: p.color, imageUrl: p.imageUrl,
+      valueJod: p.valueJod, minOrderJod: p.minOrderJod, minOrderRule: campaign.minOrderRule || 'gte', appliesTo: p.appliesTo, state,
+      chance: total > 0 && can ? Math.round((tierWeight(p, tier) / total) * 1000) / 1000 : 0,
+    };
+  });
 }
 
 /** Unbiased integer in [0, n) from the platform CSPRNG. */

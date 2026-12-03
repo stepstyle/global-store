@@ -16,6 +16,10 @@ import type { WheelSlot } from '../../services/wheel';
 const FILLS = ['#E5EBF3', '#F6EBCB', '#C9D5E5', '#FBF7EC', '#DCE7F4', '#ECD59A'];
 const NONE_FILL = '#F3EDE1';
 const INK = '#263F5F';
+// a segment that cannot be won now (not switched on / sold out): grey, a lock, its state written under its name
+const OFF_FILL = '#DDE0E5';
+const OFF_INK = '#5B6472';
+const OFF_ICON = '🔒';
 const FONT_FAMILY = '"Readex Pro","IBM Plex Sans Arabic",system-ui,sans-serif';
 const FONT_WEIGHT = 700;
 
@@ -81,9 +85,12 @@ function maxFont(lines: string[], seg: number, mode: Mode): number {
   return lo;
 }
 /** candidate layouts of a label: one line, and every two-line split at a word boundary */
-function candidates(label: string): string[][] {
+function candidates(label: string, status?: string): string[][] {
   const t = label.trim().replace(/\s+/g, ' ');
+  // an unavailable segment: its name, then its state on its own line (both always written, never only a colour)
   const words = t.split(' ');
+  // ... and when the name is too long for one line, its two-line splits above the state (never a cut name)
+  if (status) return [[t, status], ...words.slice(1).map((_, k) => [words.slice(0, k + 1).join(' '), words.slice(k + 1).join(' '), status])];
   const out = [[t]];
   for (let i = 1; i < words.length; i++) out.push([words.slice(0, i).join(' '), words.slice(i).join(' ')]);
   return out;
@@ -95,7 +102,10 @@ function ellipsize(line: string, maxWidth: number, font: number): string {
   return `${s}…`;
 }
 
-export default function WheelDial({ slots, rotation, durationMs, highlight }: { slots: WheelSlot[]; rotation: number; durationMs: number; highlight: string | null }) {
+export type DialStatusText = { unavailable: string; sold_out: string };
+const AR_STATUS: DialStatusText = { unavailable: 'غير متاحة حاليًا', sold_out: 'نفدت' };
+export default function WheelDial({ slots, rotation, durationMs, highlight, statusText = AR_STATUS }: { slots: WheelSlot[]; rotation: number; durationMs: number; highlight: string | null; statusText?: DialStatusText }) {
+  const statusOf = (s: WheelSlot) => (s.state === 'unavailable' || s.state === 'sold_out' ? statusText[s.state] : undefined);
   const n = Math.max(slots.length, 1);
   const seg = (2 * Math.PI) / n;
   const mode: Mode = n >= RADIAL_FROM ? 'radial' : 'across';
@@ -108,7 +118,7 @@ export default function WheelDial({ slots, rotation, durationMs, highlight }: { 
     return () => { live = false; };
   }, []);
   const layout = useMemo(() => {
-    const per = slots.map((s) => candidates(s.label).map((lines) => ({ lines, f: maxFont(lines, seg, mode) })));
+    const per = slots.map((s) => candidates(s.label, statusOf(s)).map((lines) => ({ lines, f: maxFont(lines, seg, mode) })));
     // the common size: the largest that fits EVERY label in its best form
     const font = Math.max(MIN_FONT, Math.min(MAX_FONT, ...per.map((c) => Math.max(...c.map((x) => x.f)))));
     // each label: ONE line whenever it fits at that size, otherwise the two-line split that fits best
@@ -124,7 +134,7 @@ export default function WheelDial({ slots, rotation, durationMs, highlight }: { 
     });
     return { font, lines };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [slots, seg, mode, fontsTick]);
+  }, [slots, seg, mode, fontsTick, statusText]);
   const { font } = layout;
   const iconSize = mode === 'radial' ? Math.min(8.5, Math.max(6.5, chordAt(ICON_RADIAL, seg) * 0.62)) : Math.min(15, Math.max(10, font * 1.3));
   const pt = (a: number, r = 100) => `${(Math.sin(a) * r).toFixed(3)} ${(-Math.cos(a) * r).toFixed(3)}`;
@@ -138,7 +148,7 @@ export default function WheelDial({ slots, rotation, durationMs, highlight }: { 
       <div className="absolute inset-0 rounded-full bg-gradient-to-b from-gold-200 to-gold-400 p-[6px] shadow-gold">
         <svg
           viewBox="-102 -102 204 204" className="h-full w-full rounded-full bg-paper-50" role="img"
-          aria-label={slots.map((s) => s.label).join('، ')}
+          aria-label={slots.map((s) => (statusOf(s) ? `${s.label} (${statusOf(s)})` : s.label)).join('، ')}
           style={{ transformOrigin: '50% 50%', transform: `rotate(${rotation}deg)`, transition: durationMs ? `transform ${durationMs}ms cubic-bezier(.12,.72,.18,1)` : 'none', textRendering: 'geometricPrecision' }}
           data-testid="wheel-svg" data-rotation={rotation} data-font={font.toFixed(2)} data-layout={mode}
           data-ellipsized={layout.lines.flat().filter((l) => l.endsWith('…')).length}
@@ -146,7 +156,10 @@ export default function WheelDial({ slots, rotation, durationMs, highlight }: { 
           {slots.map((s, i) => {
             const a0 = i * seg;
             const a1 = (i + 1) * seg;
-            const fill = s.color || (s.type === 'none' ? NONE_FILL : FILLS[i % FILLS.length]);
+            const off = !!statusOf(s);
+            const fill = off ? OFF_FILL : s.color || (s.type === 'none' ? NONE_FILL : FILLS[i % FILLS.length]);
+            const ink = off ? OFF_INK : INK;
+            const iconChar = off ? OFF_ICON : s.icon;
             const centreDeg = ((i + 0.5) * 360) / n;
             // where this slice will SIT on screen once the wheel stops (its angle + the wheel's rotation): labels are
             // turned by THAT angle, so they read upright at rest — before a spin and after it (incl. the winning slice)
@@ -160,10 +173,10 @@ export default function WheelDial({ slots, rotation, durationMs, highlight }: { 
               const flip = screenDeg > 90 && screenDeg < 270;
               label = (
                 <g transform={flip ? `rotate(180 0 ${-R_ACROSS})` : undefined}>
-                  {ls.map((l, k) => <text key={k} x="0" y={-(R_ACROSS + ((ls.length - 1) / 2 - k) * LINE_H_ACROSS * font)} {...textProps}>{l}</text>)}
+                  {ls.map((l, k) => <text key={k} x="0" y={-(R_ACROSS + ((ls.length - 1) / 2 - k) * LINE_H_ACROSS * font)} {...textProps} fill={ink}>{l}</text>)}
                 </g>
               );
-              if (s.icon) icon = <text x="0" y={-ICON_ACROSS} textAnchor="middle" dominantBaseline="central" fontSize={iconSize} transform={flip ? `rotate(180 0 ${-ICON_ACROSS})` : undefined}>{s.icon}</text>;
+              if (iconChar) icon = <text x="0" y={-ICON_ACROSS} textAnchor="middle" dominantBaseline="central" fontSize={iconSize} transform={flip ? `rotate(180 0 ${-ICON_ACROSS})` : undefined}>{iconChar}</text>;
             } else {
               // along the radius, from the rim inwards; the left half is turned 180° around the block's centre (upright)
               const len = Math.max(...ls.map((l) => widthAt1(l) * font));
@@ -171,13 +184,13 @@ export default function WheelDial({ slots, rotation, durationMs, highlight }: { 
               const flip = screenDeg > 180;
               label = (
                 <g transform={`rotate(-90)${flip ? ` rotate(180 ${rc} 0)` : ''}`}>
-                  {ls.map((l, k) => <text key={k} x={rc} y={((k - (ls.length - 1) / 2) * LINE_H_RADIAL * font)} {...textProps}>{l}</text>)}
+                  {ls.map((l, k) => <text key={k} x={rc} y={((k - (ls.length - 1) / 2) * LINE_H_RADIAL * font)} {...textProps} fill={ink}>{l}</text>)}
                 </g>
               );
-              if (s.icon) icon = <text x="0" y={-ICON_RADIAL} textAnchor="middle" dominantBaseline="central" fontSize={iconSize} transform={screenDeg > 90 && screenDeg < 270 ? `rotate(180 0 ${-ICON_RADIAL})` : undefined}>{s.icon}</text>;
+              if (iconChar) icon = <text x="0" y={-ICON_RADIAL} textAnchor="middle" dominantBaseline="central" fontSize={iconSize} transform={screenDeg > 90 && screenDeg < 270 ? `rotate(180 0 ${-ICON_RADIAL})` : undefined}>{iconChar}</text>;
             }
             return (
-              <g key={s.id} data-testid="wheel-segment" data-slot-id={s.id} data-slot-type={s.type} data-index={i}>
+              <g key={s.id} data-testid="wheel-segment" data-slot-id={s.id} data-slot-type={s.type} data-slot-state={s.state} data-index={i}>
                 <path d={path} fill={fill} stroke="#FFFDF9" strokeWidth="1.2" opacity={highlight && highlight !== s.id ? 0.55 : 1} />
                 <g transform={`rotate(${centreDeg})`}>
                   {icon}

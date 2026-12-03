@@ -299,14 +299,16 @@ test('DC08 cancelled before delivery: the prize comes back (still valid), the co
 });
 
 // ------------------------------------------------------------------------------------- exhaustion and concurrency
-test('DC09 cash cap spent: no cash prize is shown or drawn; the in-kind gifts still can be (their own limit); a sold-out in-kind gift disappears too', async () => {
+test('DC09 cash cap spent: no cash prize can be drawn (shown «نفدت», 0%); the in-kind gifts still can be (their own limit); then they are «نفدت» too — the 9 segments stay', async () => {
   // every prize weight 1, every «حظ أوفر» 0: only what the budget / pools allow can come out
   await seed(nine('-').map((p) => (p.type === 'none' ? p : { ...p, weight: 1 })));
   await putDoc(`wheelBudget/${CID}`, { campaignId: CID, deliveredOrders: 0, heldMils: 0, spentMils: 15000, inkindHeldMils: 0, inkindSpentMils: 0 });
   const p = await pub();
   assert.equal(p.status, 200, p.text);
-  const ids = p.body.slots.map((s) => s.id);
+  const ids = p.body.slots.filter((s) => s.state === 'open').map((s) => s.id);
+  assert.equal(p.body.slots.length, 9, 'the 9 segments stay');
   assert.deepEqual(ids.filter((id) => !id.startsWith('none')).sort(), ['toy-1', 'watch-1'], ids.join(','));
+  assert.ok(p.body.slots.filter((s) => ['ship-1', 'disc-1', 'gift-2', 'big-5'].includes(s.id)).every((s) => s.state === 'sold_out' && s.chance === 0));
   assert.equal(ids.filter((id) => id.startsWith('none')).length, 3);
   const won = [];
   for (let i = 0; i < 4; i++) won.push((await gSpin(newTicket(), freshIp())).body.result.prizeId);
@@ -315,7 +317,9 @@ test('DC09 cash cap spent: no cash prize is shown or drawn; the in-kind gifts st
   assert.equal((await budget()).ikHeld, 14000);
   // all 4 in-kind units gone: nothing left to win
   const after = await pub();
-  assert.deepEqual(after.body.slots.map((s) => s.type), ['none', 'none', 'none']);
+  assert.deepEqual(after.body.slots.filter((s) => s.state === 'open').map((s) => s.type), ['none', 'none', 'none']);
+  assert.equal(after.body.slots.length, 9);
+  assert.ok(after.body.slots.filter((s) => s.type !== 'none').every((s) => s.state === 'sold_out' && s.chance === 0));
   assert.equal((await gSpin(newTicket(), freshIp())).body.result.prizeId, 'none');
 });
 
@@ -347,16 +351,18 @@ test('DC11 the same ticket: a refresh / retry never draws again; two orders raci
   assert.equal((await budget()).held, 1000, 'held once');
 });
 
-test('DC12 a product gift is only drawn while the product has stock (stock - open reservations); none in stock -> not shown, not drawn', async () => {
+test('DC12 a product gift is only drawn while the product has stock (stock - open reservations); none in stock -> «نفدت», 0%, not drawn', async () => {
   await seed(nine('-', { toy: { productId: 'p-toy-out' }, watch: { productId: 'p-watch' } }).map((p) => (['toy-1', 'watch-1'].includes(p.id) ? { ...p, weight: 1 } : p)));
-  const ids = (await pub()).body.slots.map((s) => s.id);
+  const sl = (await pub()).body.slots;
+  const ids = sl.filter((s) => s.state === 'open').map((s) => s.id);
   assert.ok(ids.includes('watch-1'), ids.join(','));
   assert.ok(!ids.includes('toy-1'), 'the toy product has no stock: not winnable');
+  assert.deepEqual(((s) => [s.state, s.chance])(sl.find((s) => s.id === 'toy-1')), ['sold_out', 0]);
   const t = newTicket();
   assert.equal((await gSpin(t)).body.result.prizeId, 'watch-1');
   // the only watch is reserved by the winner's order: the next visitor cannot win a second one
   assert.equal((await place(guestOrder('p-2501'), t)).status, 200);
-  const after = (await pub()).body.slots.map((s) => s.id);
+  const after = (await pub()).body.slots.filter((s) => s.state === 'open').map((s) => s.id);
   assert.ok(!after.includes('watch-1'), after.join(','));
   assert.ok(String((await gSpin(newTicket(), freshIp())).body.result.prizeId).startsWith('none'));
 });
@@ -392,7 +398,9 @@ test('DC14 the dashboard template SAVED through the admin endpoint: 15% fixed on
   assert.equal(p1.body.termsEn, DEC_TERMS_EN);
   const win = (b) => b.slots.filter((x) => x.type !== 'none').reduce((t, x) => t + x.chance, 0);
   assert.ok(Math.abs(win(p1.body) - 0.15) < 0.002, String(win(p1.body)));
-  assert.deepEqual(p1.body.slots.filter((x) => x.type !== 'none').map((x) => x.id).sort(), ['big-5', 'disc-1', 'gift-2', 'ship-1']);
+  assert.deepEqual(p1.body.slots.filter((x) => x.type !== 'none' && x.state === 'open').map((x) => x.id).sort(), ['big-5', 'disc-1', 'gift-2', 'ship-1']);
+  assert.deepEqual(p1.body.slots.map((x) => x.id), ['ship-1', 'disc-1', 'none-1', 'none-2', 'gift-2', 'watch-1', 'toy-1', 'big-5', 'none-3'], 'the 9 segments in place');
+  assert.deepEqual(p1.body.slots.filter((x) => x.id === 'watch-1' || x.id === 'toy-1').map((x) => [x.state, x.chance]), [['unavailable', 0], ['unavailable', 0]]);
   assert.equal(p1.body.slots.filter((x) => x.type === 'none').length, 3);
   for (const x of p1.body.slots) assert.ok(!('unitCostJod' in x) && !('budget' in x), 'no store cost in the public answer');
   // the owner confirms the watch cost (EXAMPLE figure) and switches it on: the server keeps 15%
@@ -400,7 +408,7 @@ test('DC14 the dashboard template SAVED through the admin endpoint: 15% fixed on
   const save2 = await callWorker(env(), { method: 'POST', path: '/admin/wheel/campaign', headers: await authH(OWNER), body: { campaign: next, baseUpdateTime: stored.__raw.updateTime } });
   assert.equal(save2.status, 200, save2.text);
   const p2 = await pub();
-  assert.ok(p2.body.slots.some((x) => x.id === 'watch-1'));
+  assert.equal(p2.body.slots.find((x) => x.id === 'watch-1').state, 'open');
   assert.ok(Math.abs(win(p2.body) - 0.15) < 0.002, String(win(p2.body)));
   // saved with its real dates (4 Dec 02:44 Amman): closed before, nothing to spin
   const real = await callWorker(env(), { method: 'POST', path: '/admin/wheel/campaign', headers: await authH(OWNER), body: { campaign: { ...storableDraft(decCampaign()), active: true }, baseUpdateTime: (await getDecoded(`wheelCampaigns/${CID}`)).__raw.updateTime } });

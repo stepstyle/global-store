@@ -14,7 +14,7 @@ import type { SubmitDeps } from '../../services/orderSubmit';
 import { BACKEND_ENABLED } from '../../config/deployEnv';
 import {
   fetchWheelPublic, fetchWheelState, spinWheel, choosePrize, prizeText, targetRotation, usablePrize,
-  spinAsGuest, fetchGuestResult, claimGuestResult, guestAsSpin, prizeExpired, DEFAULT_HOLD_MINUTES, isSecondOrder, prizeWaiting, SECOND_ORDER_HOURS, WHEEL_TEST_BUILD, failureText,
+  spinAsGuest, fetchGuestResult, claimGuestResult, guestAsSpin, prizeExpired, DEFAULT_HOLD_MINUTES, isSecondOrder, prizeWaiting, SECOND_ORDER_HOURS, WHEEL_TEST_BUILD, failureText, slotOpen,
   type WheelSlot, type WheelSpin, type WheelState, type WheelPublic, type WheelUnavailable,
 } from '../../services/wheel';
 import WheelDial from './WheelDial';
@@ -51,6 +51,8 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
   // the campaign answer the popup already has: used for the FIRST load (no second request -> no long "loading")
   const initialRef = useRef<WheelPublic | null>(initial);
   const [slots, setSlots] = useState<WheelSlot[]>(initialOpen && initial ? initial.slots : []);
+  // every prize segment unavailable (not switched on / sold out): no chance to win -> no 15% shown, no spin wasted
+  const noPrizeNow = slots.length > 0 && !slots.some((s) => s.type !== 'none' && slotOpen(s));
   // the campaign terms in both languages (English falls back to the Arabic text when the owner left it empty)
   const [giftOnCancel, setGiftOnCancel] = useState<'return' | 'expire'>(initialOpen && initial?.giftOnCancel === 'return' ? 'return' : 'expire');
   const [terms, setTerms] = useState({ ar: initialOpen && initial ? initial.terms : '', en: initialOpen && initial ? initial.termsEn || '' : '' });
@@ -266,11 +268,16 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
       {phase === 'ready' && (
         <>
           <div className="mt-5">
-            <WheelDial slots={slots} rotation={rotation} durationMs={duration} highlight={highlight} />
+            <WheelDial slots={slots} rotation={rotation} durationMs={duration} highlight={highlight} statusText={{ unavailable: L('غير متاحة حاليًا', 'Not available now'), sold_out: L('نفدت', 'Sold out') }} />
           </div>
+          {noPrizeNow && !used && (
+            <p className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-center text-sm font-bold text-amber-900" role="status" data-testid="wheel-no-prizes">
+              {L('لا توجد جوائز متاحة الآن: نفدت الجوائز أو لم تُفعَّل بعد، لذلك أوقفنا اللف حتى لا تضيع لفّتك. عُد لاحقًا.', 'No prize can be won right now: the prizes have run out or are not switched on yet, so spinning is paused to keep your spin. Please come back later.')}
+            </p>
+          )}
           {signedIn && turnstile.enabled && <div className="mt-4 flex min-h-[65px] justify-center" ref={turnstile.containerRef} data-testid="wheel-turnstile" data-status={turnstile.status} />}
           <button
-            type="button" onClick={() => void onSpin()} disabled={busy || used} data-testid="wheel-spin" data-used={used ? '1' : '0'}
+            type="button" onClick={() => void onSpin()} disabled={busy || used || noPrizeNow} data-testid="wheel-spin" data-used={used ? '1' : '0'}
             className="mt-5 w-full rounded-2xl bg-ink-900 py-3.5 font-black text-paper-50 shadow-soft transition hover:bg-ink-800 disabled:opacity-60 focus:outline-none focus-visible:ring-4 focus-visible:ring-gold-300"
           >
             {busy ? L('جارٍ اللف…', 'Spinning…') : used ? L('استخدمت لفّتك — نتيجتك محفوظة', 'Spin used — your result is saved') : L('لفّ الدولاب', 'Spin the wheel')}
@@ -334,7 +341,7 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
           )}
 
           {/* honesty: the segments are drawn the SAME size; the chances are not — say so and show them */}
-          <p className="mt-4 text-center text-[11px] font-bold text-ink-600" data-testid="wheel-odds-note">{L('حجم الخانات متساوٍ ولا يمثّل فرصة الفوز؛ معظم اللفات «حظ أوفر». الفرص الفعلية في «فرص الفوز» أدناه.', 'Segments are drawn the same size; that is not the chance of winning — most spins are "better luck". The real chances are under "Chances" below.')}</p>
+          <p className="mt-4 text-center text-[11px] font-bold text-ink-600" data-testid="wheel-odds-note">{L('حجم الخانات متساوٍ ولا يمثّل فرصة الفوز؛ معظم اللفات «حظ أوفر»، والخانات الرمادية المقفلة لا يمكن ربحها الآن. الفرص الفعلية في «فرص الفوز» أدناه.', 'Segments are drawn the same size; that is not the chance of winning — most spins are "better luck", and grey 🔒 segments cannot be won now. The real chances are under "Chances" below.')}</p>
           {slots.some((s) => s.chance !== null) && (
             <details className="mt-3 text-xs text-ink-700" data-testid="wheel-odds">
               <summary className="cursor-pointer font-black">{L('فرص الفوز', 'Chances')}</summary>
@@ -345,8 +352,8 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
                   acc[k] = acc[k] ? { ...acc[k], chance: (acc[k].chance ?? 0) + (s.chance ?? 0) } : { ...s };
                   return acc;
                 }, {} as Record<string, WheelSlot>)) as WheelSlot[]).map((s) => (
-                  <li key={s.id} className="flex justify-between gap-3" data-testid="wheel-odds-row" data-slot-id={s.type === 'none' ? 'none' : s.id} data-chance={s.chance ?? ''}>
-                    <span>{s.type === 'none' ? L('حظ أوفر (الخانات الثلاث)', 'Better luck (the three segments)') : s.label}</span>
+                  <li key={s.id} className={`flex justify-between gap-3 ${s.type !== 'none' && !slotOpen(s) ? 'text-ink-400' : ''}`} data-testid="wheel-odds-row" data-slot-id={s.type === 'none' ? 'none' : s.id} data-state={s.state} data-chance={s.chance ?? ''}>
+                    <span>{s.type === 'none' ? L('حظ أوفر (الخانات الثلاث)', 'Better luck (the three segments)') : s.label}{s.type !== 'none' && !slotOpen(s) && <span className="ms-1 font-bold">{s.state === 'sold_out' ? L('— نفدت', '— sold out') : L('— غير متاحة حاليًا', '— not available now')}</span>}</span>
                     <span className="font-black tabular-nums" dir="ltr">{s.chance === null ? '—' : `${(Math.round(s.chance * 1000) / 10).toLocaleString('en-US', { maximumFractionDigits: 1 })}%`}</span>
                   </li>
                 ))}

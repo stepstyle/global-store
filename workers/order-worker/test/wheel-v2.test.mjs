@@ -92,11 +92,11 @@ test('V01 public wheel: no account needed; segments in order incl. THREE visible
   assert.equal(r.body.slots.find((s) => s.id === 'watch').minOrderJod, 15);
 });
 
-test('V02 the server decides: a "حظ أوفر" result is the segment ACTUALLY drawn; out-of-stock / inactive prizes are hidden and never drawn', async () => {
+test('V02 the server decides: a "حظ أوفر" result is the segment ACTUALLY drawn; out-of-stock / inactive prizes stay grey in place (0%) and are never drawn', async () => {
   await seed([slot({ id: 'gone', type: 'discount', label: 'خصم', valueJod: 1, quantity: 0 }), slot({ id: 'off', type: 'discount', label: 'موقوفة', valueJod: 1, active: false }), { ...NONES[1], weight: 5 }]);
   await putDoc(`wheelPool/${CID}_gone`, { remaining: 0 });
   const p = await pub();
-  assert.deepEqual(p.body.slots.map((s) => s.id), ['none-2']);
+  assert.deepEqual(p.body.slots.map((s) => [s.id, s.state, s.chance]), [['gone', 'sold_out', 0], ['off', 'unavailable', 0], ['none-2', 'open', 1]]);
   const s = await spin(ALICE);
   assert.equal(s.status, 200, s.text);
   assert.equal(s.body.result.prizeId, 'none-2');
@@ -265,7 +265,7 @@ test('V11 free delivery: the fee is waived up to its cap (server-computed); a ge
   assert.equal(await getDecoded('stockReservations/wheel-gift'), null);
 });
 
-test('V12 out of stock: the last unit is won once; then the prize disappears from the wheel and is never drawn again', async () => {
+test('V12 out of stock: the last unit is won once; then the prize shows «نفدت» (0%) and is never drawn again', async () => {
   await seed([slot({ id: 'toy', type: 'gift', label: 'لعبة', valueJod: 2, unitCostJod: 2, quantity: 1 }), { ...NONES[0], weight: 1 }]);
   await putDoc(`wheelPool/${CID}_toy`, { remaining: 1 });
   // weights 1:1 — spin until the toy is won or 30 accounts tried; afterwards it is never drawn
@@ -276,7 +276,7 @@ test('V12 out of stock: the last unit is won once; then the prize disappears fro
   }
   assert.ok(won <= 1, `won ${won}`);
   assert.equal(await remaining('toy'), 1 - won);
-  if (won) assert.deepEqual((await pub()).body.slots.map((s) => s.id), ['none-1']);
+  if (won) assert.deepEqual((await pub()).body.slots.map((s) => [s.id, s.state, s.chance]), [['toy', 'sold_out', 0], ['none-1', 'open', 1]]);
 });
 
 test('V13 admin settings: only admins (server-side); invalid settings refused with reasons; quantity changes move the pool; stale edits refused; loss warnings', async () => {

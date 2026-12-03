@@ -63,9 +63,9 @@ async function order(uid, { deliver = false, spinId = null, discount = 0 } = {})
   return o;
 }
 
-test('B01 opening 0, nothing delivered yet: NO prize can be drawn — nor shown; the wheel still works ("حظ أوفر")', async () => {
+test('B01 opening 0, nothing delivered yet: NO prize can be drawn — shown «نفدت» at 0% in its place; the wheel still works ("حظ أوفر")', async () => {
   await seed({ start: 0 });
-  assert.deepEqual((await pub()).slots.map((s) => s.id), ['none-1'], 'a prize the budget cannot pay is not shown');
+  assert.deepEqual((await pub()).slots.map((s) => [s.id, s.state, s.chance]), [['disc-1', 'sold_out', 0], ['none-1', 'open', 1]], 'a prize the budget cannot pay: grey, 0%, never drawn');
   for (const u of ['b1a', 'b1b', 'b1c']) assert.equal((await spin(uidN(u))).body.result.prizeId, 'none-1');
   assert.equal((await budget()).heldMils, 0);
 });
@@ -78,7 +78,7 @@ test('B02 CONCURRENCY: the budget pays exactly ONE prize -> 8 accounts spinning 
   const b = await budget();
   assert.equal(b.heldMils, 1000);
   assert.equal((await getDecoded(`wheelPool/${CID}_disc-1`)).remaining, 49);
-  assert.deepEqual((await pub()).slots.map((s) => s.id), ['none-1'], 'nothing left to pay: hidden');
+  assert.deepEqual((await pub()).slots.map((s) => [s.id, s.state, s.chance]), [['disc-1', 'sold_out', 0], ['none-1', 'open', 1]], 'nothing left to pay: «نفدت», 0%');
 });
 
 test('B03 DELIVERED orders grow the allowance (per100 / 100 per order); a RETURN shrinks it again — counted once per transition', async () => {
@@ -182,11 +182,11 @@ test('B08 the hard cap still applies above the per-100 allowance; a prize whose 
   assert.ok(r.body.warnings.some((x) => /تكلفتها الفعلية غير مؤكدة/.test(x)));
 });
 
-test('B09 honesty: each visible segment carries its REAL chance for this customer (sums to 100%); an unaffordable prize is 0 and hidden', async () => {
+test('B09 honesty: each visible segment carries its REAL chance for this customer (sums to 100%); an unaffordable prize is 0 and grey («نفدت»)', async () => {
   await seed({ start: 5, prizes: [{ ...DISC, weight: 1 }, { id: 'none-1', type: 'none', label: 'حظ أوفر', weight: 3 }, { id: 'none-2', type: 'none', label: 'حظ أوفر', weight: 0 }, { id: 'none-3', type: 'none', label: 'حظ أوفر', weight: 0 }] });
   const p = await pub();
   const ch = Object.fromEntries(p.slots.map((s) => [s.id, s.chance]));
   assert.deepEqual(ch, { 'disc-1': 0.25, 'none-1': 0.75, 'none-2': 0, 'none-3': 0 });
   await seed({ start: 0, prizes: [{ ...DISC, weight: 1 }, { id: 'none-1', type: 'none', label: 'حظ أوفر', weight: 3 }] });
-  assert.deepEqual((await pub()).slots.map((s) => [s.id, s.chance]), [['none-1', 1]]);
+  assert.deepEqual((await pub()).slots.map((s) => [s.id, s.chance, s.state]), [['disc-1', 0, 'sold_out'], ['none-1', 1, 'open']]);
 });
