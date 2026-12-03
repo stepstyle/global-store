@@ -26,7 +26,7 @@
 
 import { encodeFields, decodeFields, isConflict } from './firestore.js';
 import { log } from './http.js';
-import { budgetPath, budgetState, affordable, budgetHold, budgetRelease, costMils } from './wheel.js';
+import { budgetPath, budgetState, affordable, budgetHold, budgetRelease, costMils, bucketOf, withGiftStock } from './wheel.js';
 import { NO_PRIZE, SPIN_ATTEMPTS, campaignOpen, drawPrize, entitlement, prizeHoldMs, secureRand, validCampaign, isSecondOrderPrize, secondOrderState, secondOrderTerms, secondOrderFields, secondOrderWindowMs, phoneKey } from './wheel.js';
 
 const DAY_MS = 86_400_000;
@@ -50,7 +50,7 @@ const iso = (d) => (d instanceof Date ? d.toISOString() : null);
 export const publicGuest = (g) => ({
   prizeId: g.prizeId, label: g.label, status: g.status,
   type: g.prizeType || 'none', valueJod: typeof g.valueJod === 'number' ? g.valueJod : 0,
-  minOrderJod: typeof g.minOrderJod === 'number' ? g.minOrderJod : null, appliesTo: g.appliesTo === 'next_order' ? 'next_order' : 'this_order',
+  minOrderJod: typeof g.minOrderJod === 'number' ? g.minOrderJod : null, minOrderRule: g.minOrderRule === 'gt' ? 'gt' : 'gte', appliesTo: g.appliesTo === 'next_order' ? 'next_order' : 'this_order',
   description: g.description || '', expiresAt: iso(g.expiresAt), holdUntil: iso(g.holdExpiry),
 });
 
@@ -87,7 +87,7 @@ export async function guestSpin(fs, cfg, ticket, ip, { now = () => Date.now(), r
     // no account = no trusted order history: ALWAYS the chances of a NEW customer (owner's rule). The result is fixed
     // here; signing in later links it as it is — never re-drawn with the account's tier.
     // ...and only prizes the campaign BUDGET can pay now (a guest's won prize holds its cost until it is claimed / ends)
-    const drawnId = drawPrize(campaign, affordable(campaign, remaining, budgetState(campaign, budgetDoc)), rand, at, 'new');
+    const drawnId = drawPrize(campaign, await withGiftStock(fs, campaign, affordable(campaign, remaining, budgetState(campaign, budgetDoc))), rand, at, 'new');
     const slot = campaign.prizes.find((p) => p.id === drawnId) || null;
     const prize = slot && slot.type !== 'none' ? slot : null;
     // second-order prize (owner's exception): no 60-minute use window — its 5 days start at the account's first
@@ -99,8 +99,8 @@ export async function guestSpin(fs, cfg, ticket, ip, { now = () => Date.now(), r
       campaignId: cid, prizeId: slot ? slot.id : NO_PRIZE, label: slot ? slot.label : 'حظ أوفر',
       productId: prize?.productId ?? null, variantId: prize?.variantId ?? null,
       // the prize terms, FIXED now: the claim copies them as they are (an admin edit never changes a won prize)
-      prizeType: prize ? prize.type : 'none', tier: 'new', ...(prize ? { costMils: costMils(prize) } : {}),
-      ...(prize ? { valueJod: prize.valueJod, minOrderJod: prize.minOrderJod, appliesTo: prize.appliesTo, description: prize.description } : {}),
+      prizeType: prize ? prize.type : 'none', tier: 'new', ...(prize ? { costMils: costMils(prize), costBucket: bucketOf(prize) } : {}),
+      ...(prize ? { valueJod: prize.valueJod, minOrderJod: prize.minOrderJod, minOrderRule: campaign.minOrderRule || 'gte', appliesTo: prize.appliesTo, description: prize.description } : {}),
       status: prize ? 'held' : NO_PRIZE,
       // holdExpiry exists ONLY while a won unit is held for an unclaimed ticket (the cron query reads exactly those)
       ...(prize ? { expiresAt: expiresAt ? new Date(expiresAt) : null, holdExpiry: new Date(holdUntil) } : {}),
@@ -116,7 +116,7 @@ export async function guestSpin(fs, cfg, ticket, ip, { now = () => Date.now(), r
     if (prize) {
       const i = pooled.indexOf(prize);
       writes.push({ update: { name: fs.name(poolPaths[i]), fields: encodeFields({ remaining: remaining.get(prize.id) - 1 }) }, updateMask: { fieldPaths: ['remaining'] }, currentDocument: { updateTime: poolDocs[i].updateTime } });
-      if (costMils(prize) > 0) writes.push(budgetHold(fs, cid, budgetDoc, costMils(prize)));
+      if (costMils(prize) > 0) writes.push(budgetHold(fs, cid, budgetDoc, costMils(prize), bucketOf(prize)));
     }
     const r = await fs.commit(writes);
     if (r.ok) {
@@ -245,7 +245,7 @@ export async function claimGuest(fs, cfg, uid, ticket, { now = () => Date.now(),
     const spin = {
       campaignId: cid, uid, n: 1, prizeId: g.prizeId, label: g.label, productId: g.productId ?? null, variantId: g.variantId ?? null,
       prizeType: g.prizeType || 'none',
-      ...(issued ? { valueJod: g.valueJod, minOrderJod: g.minOrderJod, appliesTo: g.appliesTo, description: g.description || '' } : {}),
+      ...(issued ? { valueJod: g.valueJod, minOrderJod: g.minOrderJod, minOrderRule: g.minOrderRule === 'gt' ? 'gt' : 'gte', appliesTo: g.appliesTo, description: g.description || '' } : {}),
       ...(email ? { email: String(email).slice(0, 200) } : {}),
       status: issued ? (second ? second.status : 'issued') : NO_PRIZE,
       // validity counts from the SPIN (shown to the customer then), not from the claim — except the second-order prize
@@ -254,7 +254,7 @@ export async function claimGuest(fs, cfg, uid, ticket, { now = () => Date.now(),
       // drawn with the NEW-customer chances before signing in — kept as it is (never re-drawn after the tier is known)
       tier: g.tier || 'new',
       // the held cost now belongs to the account's result (released / spent with it)
-      ...(issued && Number(g.costMils) > 0 ? { costMils: Number(g.costMils) } : {}),
+      ...(issued && Number(g.costMils) > 0 ? { costMils: Number(g.costMils), costBucket: bucketOf(g) } : {}),
       fromGuest: true, createdAt: g.createdAt instanceof Date ? g.createdAt : new Date(at), claimedAt: new Date(at),
     };
     const writes = [

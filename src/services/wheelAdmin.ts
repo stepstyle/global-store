@@ -15,13 +15,17 @@ export type AdminSlot = {
   weight: number; weights?: Partial<Record<Tier, number>>; costConfirmed?: boolean; active?: boolean; startsAt?: string | null; endsAt?: string | null;
   quantity?: number; unitCostJod?: number; valueJod?: number; minOrderJod?: number; appliesTo?: 'this_order' | 'next_order';
   productId?: string | null; variantId?: string | null; validDays?: number | null;
+  /** 'cash' (default) = the campaign budget cap · 'inkind' = a physical gift outside the cap, own record (real cost) */
+  budget?: 'cash' | 'inkind';
+  /** dashboard only (never stored): the owner has not chosen this slot's type yet — saving is blocked until then */
+  typePending?: boolean;
 };
 export type AdminCampaign = {
-  active: boolean; minOrderJod: number; budgetJod: number; budgetPer100Jod?: number | null; budgetStartJod?: number; noPrizeWeight?: number; startsAt: string; endsAt: string; giftOnCancel: 'return' | 'expire';
+  active: boolean; minOrderJod: number; minOrderRule?: 'gte' | 'gt'; budgetJod: number; budgetPer100Jod?: number | null; budgetStartJod?: number; noPrizeWeight?: number; startsAt: string; endsAt: string; giftOnCancel: 'return' | 'expire';
   freeFirstChance?: boolean; openGiftsPerPhone?: number; prizeValidDays?: number; terms?: string; prizes: AdminSlot[];
 };
 export type AdminWheel = { mode: string; campaignId: string; prizeHoldMinutes: number; exists: boolean; updateTime: string | null; campaign: AdminCampaign | null; errors: string[]; warnings: string[]; pool: Record<string, number | null>;
-  budget?: { deliveredOrders: number; allowanceJod: number; capJod: number; heldJod: number; spentJod: number; availableJod: number; usedPct: number; per100Jod: number | null; startJod: number } };
+  budget?: { deliveredOrders: number; allowanceJod: number; capJod: number; heldJod: number; spentJod: number; availableJod: number; usedPct: number; per100Jod: number | null; startJod: number; inkindHeldJod?: number; inkindSpentJod?: number } };
 export type AdminSpinRow = { spinId: string; uid: string; email: string; n: number; prizeId: string; label: string; tier?: string | null; deliveredCount?: number | null; type: string; valueJod: number | null; minOrderJod: number | null; appliesTo: string; status: string; orderId: string | null; createdAt: string | null; expiresAt: string | null };
 export type AdminFailure = { ok: false; status: number; code: string; errors?: string[]; warnings?: string[] };
 export type AdminResult<T> = { ok: true; value: T } | AdminFailure;
@@ -202,6 +206,63 @@ export function launchCampaign(now: Date = new Date()): AdminCampaign {
     startsAt: now.toISOString(), endsAt: new Date(now.getTime() + LAUNCH_DAYS * 86_400_000).toISOString(), prizes,
   };
 }
+
+// ------------------------------------------------------------------ DECEMBER 2026 AD CAMPAIGN (owner 2026-12-03)
+/**
+ * The Meta ad period (owner 2026-12-03): 4 Dec 2026 02:44 -> 10 Dec 2026 02:44, Jordan time (UTC+3 all year).
+ * 9 segments in the owner's order. CASH cap 15 JOD (discounts, the 2-JOD gift, the 5-JOD prize, free delivery): the
+ * quantities x cost below add up to EXACTLY 15, so an overspend is impossible (the Worker refuses a campaign whose cash
+ * prizes exceed the cap, and every spin holds its cost on the version it read). The watch and the toy are IN-KIND:
+ * outside the 15 JOD, recorded at their real cost in their own counters, limited by their quantity.
+ * Minimums «أكثر من»: regular > 5 JOD, watch / toy / 5-JOD prize > 25 JOD (products, before the prize, no delivery).
+ * A DRAFT for the owner, saved only when the owner presses save:
+ *   - inactive (the owner activates it);
+ *   - slot 8: its type (discount or gift worth 5 JOD) is NOT decided — inactive, and saving is blocked until chosen;
+ *   - watch / toy: their real cost is unknown — the Worker refuses to save an in-kind gift at cost 0.
+ * Chances (per 1000 spins, the same for every tier: guests always draw as new customers): see DEC_PLAN.
+ */
+export const DEC_BUDGET_JOD = 15;
+export const DEC_STARTS_AT = '2026-12-03T23:44:00.000Z'; // 4 Dec 2026 02:44 Amman
+export const DEC_ENDS_AT = '2026-12-09T23:44:00.000Z'; // 10 Dec 2026 02:44 Amman
+export const DEC_PLAN: Array<{ slot: AdminSlot; perMille: number }> = [
+  { slot: { id: 'ship-1', type: 'free_delivery', label: 'توصيل مجاني', icon: '🚚', valueJod: 3, unitCostJod: 3, minOrderJod: 5, quantity: 1, weight: 0 }, perMille: 6 },
+  { slot: { id: 'disc-1', type: 'discount', label: 'خصم دينار', icon: '💸', valueJod: 1, unitCostJod: 1, minOrderJod: 5, quantity: 3, weight: 0 }, perMille: 20 },
+  { slot: { id: 'none-1', type: 'none', label: 'حظ أوفر', weight: 0 }, perMille: 318 },
+  { slot: { id: 'none-2', type: 'none', label: 'حظ أوفر', weight: 0 }, perMille: 317 },
+  { slot: { id: 'gift-2', type: 'gift', label: 'هدية بقيمة دينارين', icon: '🎁', valueJod: 2, unitCostJod: 2, minOrderJod: 5, quantity: 2, weight: 0 }, perMille: 12 },
+  { slot: { id: 'watch-1', type: 'gift', label: 'هدية ساعة', icon: '⌚', valueJod: 0, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind' }, perMille: 4 },
+  { slot: { id: 'toy-1', type: 'gift', label: 'هدية لعبة', icon: '🧸', valueJod: 0, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind' }, perMille: 4 },
+  { slot: { id: 'big-5', type: 'discount', label: 'جائزة 5 دنانير', icon: '💰', valueJod: 5, unitCostJod: 5, minOrderJod: 25, quantity: 1, weight: 0, typePending: true }, perMille: 2 },
+  { slot: { id: 'none-3', type: 'none', label: 'حظ أوفر', weight: 0 }, perMille: 317 },
+];
+export const DEC_TERMS = 'حملة دولاب الجوائز من 4 ديسمبر 2026 الساعة 02:44 حتى 10 ديسمبر 2026 الساعة 02:44 بتوقيت الأردن. لفة واحدة لكل زائر، وجائزة واحدة لكل رقم هاتف خلال الحملة. الجوائز العادية لطلب قيمة منتجاته أكثر من 5 د.أ، والساعة واللعبة وجائزة الـ5 دنانير لطلب قيمة منتجاته أكثر من 25 د.أ (قبل خصم الجائزة ودون رسوم التوصيل). الجائزة صالحة 60 دقيقة من لحظة اللفة، ولا تُجمع جائزتان ولا تُستبدل نقدًا. التوصيل المجاني لا يُمنح لطلب توصيله مجاني أصلًا. تُثبَّت الجائزة عند تسليم الطلب، والطلب الملغى يعيدها خلال صلاحيتها. الكميات محدودة وتنتهي بنفادها.';
+/** the December campaign draft (see above): nothing is saved until the owner presses save */
+export function decCampaign(): AdminCampaign {
+  const prizes = DEC_PLAN.map(({ slot, perMille }): AdminSlot => {
+    const w = { new: perMille, returning: perMille, loyal: perMille };
+    if (slot.type === 'none') return { ...slot, weight: perMille, weights: w, active: true };
+    // slot 8 (type not decided) inactive; in-kind gifts: cost unknown -> not confirmed (the owner fills it)
+    return { ...slot, weight: perMille, weights: w, appliesTo: 'this_order', active: !slot.typePending, costConfirmed: slot.budget !== 'inkind' };
+  });
+  return {
+    active: false, minOrderJod: 5, minOrderRule: 'gt', budgetJod: DEC_BUDGET_JOD, budgetStartJod: DEC_BUDGET_JOD, budgetPer100Jod: 0,
+    startsAt: DEC_STARTS_AT, endsAt: DEC_ENDS_AT, giftOnCancel: 'return', freeFirstChance: true, openGiftsPerPhone: 1, prizeValidDays: 7,
+    terms: DEC_TERMS, prizes,
+  };
+}
+/** what the campaign holds at most, per ledger (quantities x unit cost; display / review) */
+export function worstCase(c: Pick<AdminCampaign, 'prizes'>): { cashJod: number; inkindJod: number } {
+  let cash = 0;
+  let inkind = 0;
+  for (const p of c.prizes) {
+    if (p.type === 'none') continue;
+    const v = (p.quantity ?? 0) * Math.max(0, Number(p.unitCostJod ?? 0));
+    if (p.budget === 'inkind') inkind += v; else cash += v;
+  }
+  return { cashJod: Math.round(cash * 1000) / 1000, inkindJod: Math.round(inkind * 1000) / 1000 };
+}
+/** the draft without dashboard-only fields (what is sent to the Worker) */
+export const storableDraft = (c: AdminCampaign): AdminCampaign => ({ ...c, prizes: c.prizes.map(({ typePending: _t, ...p }) => p) });
 
 export function newSlotId(existing: string[], type: AdminSlot['type']): string {
   const base = type === 'none' ? 'none' : type === 'free_delivery' ? 'ship' : type === 'discount' ? 'disc' : 'gift';

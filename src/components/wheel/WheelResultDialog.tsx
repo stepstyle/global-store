@@ -10,7 +10,7 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import * as ReactRouterDOM from 'react-router-dom';
-import { prizeText, isSecondOrder, type WheelSpin } from '../../services/wheel';
+import { prizeText, isSecondOrder, meetsMin, minPhrase, type WheelSpin } from '../../services/wheel';
 import PrizeCountdown from './PrizeCountdown';
 import { ORDER_SIGN_IN_GOOGLE } from '../../config/orderSignIn';
 
@@ -34,9 +34,11 @@ function Confetti() {
 }
 
 export default function WheelResultDialog({
-  result, won, icon, isAR, holdMin, secondDays, guest, hasCart, onClose, onExpire,
+  result, won, icon, isAR, holdMin, secondDays, guest, hasCart, cartSubtotal = null, onClose, onExpire,
 }: {
   result: WheelSpin; won: boolean; icon?: string; isAR: boolean; holdMin: number; secondDays: number; guest: boolean; hasCart: boolean;
+  /** the cart's products total now (display only: the order server re-checks with live prices) */
+  cartSubtotal?: number | null;
   onClose: () => void; onExpire?: () => void;
 }) {
   const L = (ar: string, en: string) => (isAR ? ar : en);
@@ -68,6 +70,20 @@ export default function WheelResultDialog({
         ? L('الجائزة محفوظة لك. عند «تأكيد الطلب» تسجّل الدخول بـ Google فتُربط بحسابك وتُطبَّق إذا حقق الطلب شروطها.', 'Your prize is saved. At "Confirm order" you sign in with Google; it is linked to your account and applied if the order meets its conditions.')
         : L('الجائزة محفوظة لك في هذا المتصفح. أكمل طلبك كضيف، وتُطبَّق تلقائيًا عند الدفع إذا حقق طلبك شروطها (جائزة افتتاحية واحدة لكل رقم هاتف).', 'Your prize is saved in this browser. Complete your order as a guest; it is applied at checkout if your order meets its conditions (one opening prize per phone number).'))
       : L('تُثبَّت الجائزة عند تأكيد طلب يحقق شروطها.', 'The prize is confirmed with an order that meets its conditions.');
+
+  // the condition, said at the moment of the win, with what the cart holds now and what is missing (owner 2026-12-03)
+  const min = won && !second && typeof result.minOrderJod === 'number' && result.minOrderJod > 0 ? result.minOrderJod : null;
+  const fmt = (v: number) => (Math.round(v * 1000) / 1000).toFixed(2);
+  const condition = min === null ? null : (() => {
+    const cond = L(`الشرط: قيمة المنتجات ${minPhrase(min, result.minOrderRule, true)} (دون التوصيل).`, `Condition: products ${minPhrase(min, result.minOrderRule, false)} (delivery not included).`);
+    if (!(typeof cartSubtotal === 'number' && cartSubtotal > 0)) return { ok: false, text: cond };
+    if (meetsMin(cartSubtotal, min, result.minOrderRule)) return { ok: true, text: `${cond} ${L(`سلتك الآن ${fmt(cartSubtotal)} د.أ ✓ تحقق الشرط.`, `Your cart: ${fmt(cartSubtotal)} JOD ✓ condition met.`)}` };
+    const missing = Math.max(0, min - cartSubtotal);
+    const need = result.minOrderRule === 'gt'
+      ? (missing > 0 ? L(`ينقصك أكثر من ${fmt(missing)} د.أ`, `add more than ${fmt(missing)} JOD`) : L('أضف أي منتج آخر', 'add any other product'))
+      : L(`ينقصك ${fmt(missing)} د.أ`, `${fmt(missing)} JOD to go`);
+    return { ok: false, text: `${cond} ${L(`سلتك الآن ${fmt(cartSubtotal)} د.أ — ${need}.`, `Your cart: ${fmt(cartSubtotal)} JOD — ${need}.`)}` };
+  })();
 
   const node = (
     <div
@@ -101,6 +117,7 @@ export default function WheelResultDialog({
                 {L(`ربحت ${result.label}`, `You won ${result.label}`)}
               </h2>
               <p id="wheel-result-desc" className="mt-2 text-[15px] font-bold leading-relaxed text-ink-800" data-testid="wheel-result-detail">{prizeText(result, isAR)}</p>
+              {condition && <p className={`mt-2 rounded-xl px-3 py-2 text-[13px] font-black leading-relaxed ${condition.ok ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-50 text-amber-900'}`} data-testid="wheel-result-condition" data-met={condition.ok ? '1' : '0'}>{condition.text}</p>}
               <p className="mt-2 text-[12.5px] font-medium leading-relaxed text-ink-600">{note}</p>
               {!second && result.expiresAt && (
                 <p className="mt-2 text-sm"><PrizeCountdown expiresAt={result.expiresAt} isAR={isAR} onExpire={onExpire} testId="wheel-result-countdown" /></p>

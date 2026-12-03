@@ -23,7 +23,7 @@ test('the wheel always stops INSIDE the segment the Worker drew (every count, in
 test('prize effect: minimum on the products before the prize; 14.99 vs 15.00; second order needs a delivered order; expired / used = nothing', () => {
   const now = Date.parse('2026-06-01T00:00:00Z');
   const watch = { type: 'gift', valueJod: 9, minOrderJod: 15, appliesTo: 'this_order', status: 'issued', expiresAt: '2026-07-01T00:00:00Z' };
-  assert.deepEqual(prizeEffect(watch, { subtotal: 14.99, volumeDiscount: 0, shippingCost: 1, previousDelivered: null }, now), { state: 'below_min', minOrderJod: 15, missingJod: 0.01 });
+  assert.deepEqual(prizeEffect(watch, { subtotal: 14.99, volumeDiscount: 0, shippingCost: 1, previousDelivered: null }, now), { state: 'below_min', minOrderJod: 15, missingJod: 0.01, rule: 'gte' });
   assert.equal(prizeEffect(watch, { subtotal: 15, volumeDiscount: 0, shippingCost: 1, previousDelivered: null }, now).state, 'applies');
   const d1 = { type: 'discount', valueJod: 1, minOrderJod: 5, appliesTo: 'this_order', status: 'issued', expiresAt: null };
   assert.equal(prizeEffect(d1, { subtotal: 4.99, volumeDiscount: 0, shippingCost: 1, previousDelivered: null }, now).state, 'below_min');

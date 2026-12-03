@@ -239,6 +239,7 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
         <WheelResultDialog
           result={celebrate} won={usablePrize(celebrate) || prizeWaiting(celebrate)} icon={slots.find((s) => s.id === celebrate.prizeId)?.icon}
           isAR={isAR} holdMin={holdMin} secondDays={secondH / 24} guest={!celebrate.spinId} hasCart={Array.isArray(cart) && cart.length > 0}
+          cartSubtotal={Array.isArray(cart) ? cart.reduce((s: number, i: any) => s + (Number(i?.price) || 0) * (Number(i?.quantity) || 0), 0) : null}
           onClose={closeResult} onExpire={onExpire}
         />
       )}

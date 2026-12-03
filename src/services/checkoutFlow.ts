@@ -676,7 +676,7 @@ export function messageFor(r: CheckoutResult): UiMessage | null {
       }
       // prize wheel (test only): the prize could not travel with this order. Nothing was saved; the prize is kept.
       if (r.code === 'WHEEL_MIN_ORDER') {
-        return { tone: 'error', showOrderId: false, actions: ['fix_form'], titleAr: 'الجائزة تحتاج حدًا أدنى للطلب', titleEn: 'The prize needs a minimum order', bodyAr: 'قيمة المنتجات في طلبك أقل من الحد الأدنى لجائزة الدولاب (قبل الخصم ودون التوصيل). أضف منتجات أو أزل الجائزة ثم أكّد من جديد. لم يُنشأ أي طلب، وجائزتك محفوظة.', bodyEn: 'Your products total is below the minimum for the wheel prize (before the prize, delivery not counted). Add items or remove the prize, then confirm again. No order was created and your prize is kept.' };
+        return { tone: 'error', showOrderId: false, actions: ['fix_form'], titleAr: 'الجائزة تحتاج حدًا أدنى للطلب', titleEn: 'The prize needs a minimum order', bodyAr: 'قيمة المنتجات في طلبك لم تبلغ شرط جائزة الدولاب (تُحسب قبل الخصم ودون التوصيل؛ «أكثر من 5 د.أ» تعني أن 5 د.أ بالضبط لا تكفي). أضف منتجات أو أزل الجائزة ثم أكّد من جديد. لم يُنشأ أي طلب، وجائزتك محفوظة.', bodyEn: 'Your products total is below the minimum for the wheel prize (before the prize, delivery not counted). Add items or remove the prize, then confirm again. No order was created and your prize is kept.' };
       }
       // ORDER_SIGN_IN=google on the Worker: refused BEFORE anything was read or written
       if (r.code === 'SIGN_IN_REQUIRED' || r.code === 'GOOGLE_SIGN_IN_REQUIRED') {
@@ -693,6 +693,10 @@ export function messageFor(r: CheckoutResult): UiMessage | null {
       }
       if (r.code === 'WHEEL_PRIZE_EXPIRED') {
         return { tone: 'error', showOrderId: false, actions: ['fix_form'], titleAr: 'انتهت صلاحية الجائزة', titleEn: 'The prize has expired', bodyAr: 'انتهت مدة الجائزة (60 دقيقة من لحظة اللفة) قبل تأكيد الطلب، فلم تعد قابلة للاستخدام. لم يُنشأ أي طلب. أكّد الطلب مرة أخرى وسيُرسل بدونها.', bodyEn: 'The prize window (60 minutes from the spin) ended before the order was confirmed, so it can no longer be used. No order was created. Confirm again and the order is sent without it.' };
+      }
+      // a free-delivery prize on an order whose delivery costs nothing: refused (a reward in name only); prize kept
+      if (r.code === 'WHEEL_DELIVERY_ALREADY_FREE') {
+        return { tone: 'error', showOrderId: false, actions: ['fix_form'], titleAr: 'التوصيل مجاني أصلًا', titleEn: 'Delivery is already free', bodyAr: 'لا توجد رسوم توصيل على هذا الطلب، فجائزة «توصيل مجاني» لا تضيف له شيئًا وتبقى محفوظة لك حتى انتهاء صلاحيتها. أزل الجائزة ثم أكّد الطلب. لم يُنشأ أي طلب.', bodyEn: 'This order has no delivery fee, so the free-delivery prize adds nothing and stays yours until it expires. Remove the prize and confirm. No order was created.' };
       }
       // guest order: the delivery number already used this campaign's opening prize (one per number)
       if (r.code === 'WHEEL_PHONE_USED') {

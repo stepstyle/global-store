@@ -23,10 +23,13 @@ const POPUP_KEY = 'anta_wheel_popup_seen_v1';
 
 export type PrizeType = 'gift' | 'discount' | 'free_delivery' | 'none';
 // chance: the REAL chance of this segment for this customer (0..1, from the Worker; segments are drawn the same size)
-export type WheelSlot = { id: string; type: PrizeType; label: string; description: string; icon: string; color: string | null; imageUrl: string; valueJod: number; minOrderJod: number; appliesTo: 'this_order' | 'next_order'; chance: number | null };
+/** how a prize minimum is met (the Worker's rule, fixed with the prize): 'gte' = X or more · 'gt' = MORE than X */
+export type MinRule = 'gte' | 'gt';
+const ruleOf = (v: unknown): MinRule => (v === 'gt' ? 'gt' : 'gte');
+export type WheelSlot = { id: string; type: PrizeType; label: string; description: string; icon: string; color: string | null; imageUrl: string; valueJod: number; minOrderJod: number; minOrderRule?: MinRule; appliesTo: 'this_order' | 'next_order'; chance: number | null };
 export type WheelSpin = {
   spinId: string; n: number; prizeId: string; label: string; status: string; orderId: string | null;
-  type: PrizeType; valueJod: number; minOrderJod: number | null; appliesTo: 'this_order' | 'next_order'; description: string; expiresAt: string | null;
+  type: PrizeType; valueJod: number; minOrderJod: number | null; minOrderRule?: MinRule; appliesTo: 'this_order' | 'next_order'; description: string; expiresAt: string | null;
   // second-order prize: kept until (campaign end) while waiting for the first delivery; when its 5 days started
   waitingUntil?: string | null; activatedAt?: string | null;
   // second-order prize: create the first order before this (5 days from the win); the first order it waits for
@@ -127,7 +130,7 @@ export const slotOf = (s: any): WheelSlot | null =>
         id: s.id, type: typeOf(s.type), label: s.label.slice(0, 40), description: typeof s.description === 'string' ? s.description.slice(0, 200) : '',
         icon: typeof s.icon === 'string' ? s.icon.slice(0, 8) : '', color: typeof s.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(s.color) ? s.color : null,
         imageUrl: typeof s.imageUrl === 'string' && /^https:\/\//.test(s.imageUrl) ? s.imageUrl : '',
-        valueJod: n0(s.valueJod), minOrderJod: n0(s.minOrderJod), appliesTo: appliesOf(s.appliesTo),
+        valueJod: n0(s.valueJod), minOrderJod: n0(s.minOrderJod), minOrderRule: ruleOf(s.minOrderRule), appliesTo: appliesOf(s.appliesTo),
         chance: typeof s.chance === 'number' && s.chance >= 0 && s.chance <= 1 ? s.chance : null,
       }
     : null;
@@ -136,7 +139,7 @@ export const spinOf = (s: any): WheelSpin | null =>
   s && typeof s.spinId === 'string' && WHEEL_SPIN_ID_RE.test(s.spinId) && typeof s.label === 'string'
     ? {
         spinId: s.spinId, n: Number(s.n) || 0, prizeId: String(s.prizeId || ''), label: s.label, status: String(s.status || ''), orderId: s.orderId ?? null,
-        type: s.status === 'none' ? 'none' : typeOf(s.type), valueJod: n0(s.valueJod), minOrderJod: nOrNull(s.minOrderJod), appliesTo: appliesOf(s.appliesTo),
+        type: s.status === 'none' ? 'none' : typeOf(s.type), valueJod: n0(s.valueJod), minOrderJod: nOrNull(s.minOrderJod), minOrderRule: ruleOf(s.minOrderRule), appliesTo: appliesOf(s.appliesTo),
         description: typeof s.description === 'string' ? s.description : '', expiresAt: typeof s.expiresAt === 'string' ? s.expiresAt : null,
         waitingUntil: typeof s.waitingUntil === 'string' ? s.waitingUntil : null, activatedAt: typeof s.activatedAt === 'string' ? s.activatedAt : null,
         firstOrderBy: typeof s.firstOrderBy === 'string' ? s.firstOrderBy : null, firstOrderId: typeof s.firstOrderId === 'string' ? s.firstOrderId : null,
@@ -228,7 +231,7 @@ export const guestOf = (g: any): GuestResult | null =>
   g && typeof g.prizeId === 'string' && typeof g.label === 'string'
     ? {
         prizeId: g.prizeId, label: g.label.slice(0, 40), status: String(g.status || ''),
-        type: g.status === 'none' ? 'none' : typeOf(g.type), valueJod: n0(g.valueJod), minOrderJod: nOrNull(g.minOrderJod), appliesTo: appliesOf(g.appliesTo),
+        type: g.status === 'none' ? 'none' : typeOf(g.type), valueJod: n0(g.valueJod), minOrderJod: nOrNull(g.minOrderJod), minOrderRule: ruleOf(g.minOrderRule), appliesTo: appliesOf(g.appliesTo),
         description: typeof g.description === 'string' ? g.description.slice(0, 200) : '', expiresAt: typeof g.expiresAt === 'string' ? g.expiresAt : null,
         holdUntil: typeof g.holdUntil === 'string' ? g.holdUntil : null,
       }
@@ -237,10 +240,10 @@ export const guestOf = (g: any): GuestResult | null =>
 /** a guest result shown like an account prize ('held' = won, waiting for the sign-in at checkout); never sent with an order */
 export const guestAsSpin = (g: GuestResult): WheelSpin => (isSecondOrder(g) && g.status === 'held'
   // a second-order prize is KEPT (never the 60 minutes): its 5 days start at the first delivery, after signing in
-  ? { spinId: '', n: 0, prizeId: g.prizeId, label: g.label, status: 'waiting', orderId: null, type: g.type, valueJod: g.valueJod, minOrderJod: g.minOrderJod, appliesTo: g.appliesTo, description: g.description, expiresAt: null, waitingUntil: g.holdUntil, firstOrderBy: g.holdUntil, firstOrderId: null }
+  ? { spinId: '', n: 0, prizeId: g.prizeId, label: g.label, status: 'waiting', orderId: null, type: g.type, valueJod: g.valueJod, minOrderJod: g.minOrderJod, minOrderRule: g.minOrderRule, appliesTo: g.appliesTo, description: g.description, expiresAt: null, waitingUntil: g.holdUntil, firstOrderBy: g.holdUntil, firstOrderId: null }
   : {
   spinId: '', n: 0, prizeId: g.prizeId, label: g.label, status: g.status === 'held' ? 'issued' : g.status, orderId: null,
-  type: g.type, valueJod: g.valueJod, minOrderJod: g.minOrderJod, appliesTo: g.appliesTo, description: g.description,
+  type: g.type, valueJod: g.valueJod, minOrderJod: g.minOrderJod, minOrderRule: g.minOrderRule, appliesTo: g.appliesTo, description: g.description,
   // the hold ends before the validity: past it the prize may be gone, so the shorter date is the one shown
   expiresAt: g.holdUntil && (!g.expiresAt || Date.parse(g.holdUntil) < Date.parse(g.expiresAt)) ? g.holdUntil : g.expiresAt,
 });
@@ -362,7 +365,7 @@ export const usablePrize = (s: WheelSpin, now = Date.now()) =>
 
 export type PrizeEffect =
   | { state: 'applies'; discountJod: number; shippingWaivedJod: number }
-  | { state: 'below_min'; minOrderJod: number; missingJod: number }
+  | { state: 'below_min'; minOrderJod: number; missingJod: number; rule: MinRule }
   | { state: 'needs_previous_order'; minOrderJod: number }
   | { state: 'unavailable' };
 
@@ -374,20 +377,33 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000;
  *   discount: never more than what the products still cost after the volume discount
  *   free delivery: the delivery fee, up to the prize's cap
  */
-export function prizeEffect(p: Pick<WheelSpin, 'type' | 'valueJod' | 'minOrderJod' | 'appliesTo' | 'status' | 'expiresAt'>, cart: { subtotal: number; volumeDiscount: number; shippingCost: number; previousDelivered: boolean | null }, now = Date.now()): PrizeEffect {
+/** the Worker's meetsMin (src/wheel.js): compared in thousandths of a JOD — 5.000 is never «more than 5» */
+export function meetsMin(subtotal: number, min: number, rule: MinRule = 'gte'): boolean {
+  const s = Math.round(subtotal * 1000);
+  const m = Math.round(min * 1000);
+  if (!Number.isFinite(s) || !Number.isFinite(m)) return false;
+  return rule === 'gt' ? s > m : s >= m;
+}
+/** «5 د.أ فأكثر» / «أكثر من 5 د.أ» — the condition as the customer reads it */
+export function minPhrase(min: number, rule: MinRule | undefined, isAR: boolean): string {
+  return rule === 'gt' ? (isAR ? `أكثر من ${min} د.أ` : `more than ${min} JOD`) : (isAR ? `${min} د.أ فأكثر` : `${min} JOD or more`);
+}
+export function prizeEffect(p: Pick<WheelSpin, 'type' | 'valueJod' | 'minOrderJod' | 'minOrderRule' | 'appliesTo' | 'status' | 'expiresAt'>, cart: { subtotal: number; volumeDiscount: number; shippingCost: number; previousDelivered: boolean | null }, now = Date.now()): PrizeEffect {
   if (p.type === 'none' || p.status !== 'issued' || (p.expiresAt && Date.parse(p.expiresAt) <= now)) return { state: 'unavailable' };
   const min = p.minOrderJod ?? 0;
   if (p.appliesTo === 'next_order' && cart.previousDelivered !== true) return { state: 'needs_previous_order', minOrderJod: min };
-  if (r3(cart.subtotal) < min) return { state: 'below_min', minOrderJod: min, missingJod: r3(min - cart.subtotal) };
+  const rule = ruleOf(p.minOrderRule);
+  // missing: what is left to reach the minimum (with «أكثر من», reaching it exactly is not enough: shown as such)
+  if (!meetsMin(cart.subtotal, min, rule)) return { state: 'below_min', minOrderJod: min, missingJod: Math.max(0, r3(min - cart.subtotal)), rule };
   if (p.type === 'discount') return { state: 'applies', discountJod: Math.min(r3(p.valueJod), Math.max(0, r3(cart.subtotal - cart.volumeDiscount))), shippingWaivedJod: 0 };
   if (p.type === 'free_delivery') return { state: 'applies', discountJod: 0, shippingWaivedJod: Math.min(r3(p.valueJod), Math.max(0, cart.shippingCost)) };
   return { state: 'applies', discountJod: 0, shippingWaivedJod: 0 };
 }
 
 /** Arabic / English one-line description of a prize */
-export function prizeText(p: Pick<WheelSpin, 'type' | 'label' | 'valueJod' | 'minOrderJod' | 'appliesTo'>, isAR: boolean): string {
+export function prizeText(p: Pick<WheelSpin, 'type' | 'label' | 'valueJod' | 'minOrderJod' | 'appliesTo' | 'minOrderRule'>, isAR: boolean): string {
   const jd = (v: number) => (isAR ? `${v} د.أ` : `${v} JOD`);
-  const min = p.minOrderJod ? (isAR ? ` لطلب منتجاته ${jd(p.minOrderJod)} فأكثر` : ` on products of ${jd(p.minOrderJod)} or more`) : '';
+  const min = p.minOrderJod ? (isAR ? ` لطلب منتجاته ${minPhrase(p.minOrderJod, p.minOrderRule, true)}` : ` on products of ${minPhrase(p.minOrderJod, p.minOrderRule, false)}`) : '';
   if (p.type === 'discount') return p.appliesTo === 'next_order'
     ? (isAR ? `خصم ${jd(p.valueJod)} على طلبك الثاني${min} (بعد استلام طلب سابق)` : `${jd(p.valueJod)} off your second order${min} (after a delivered order)`)
     : (isAR ? `خصم ${jd(p.valueJod)} على هذا الطلب${min}` : `${jd(p.valueJod)} off this order${min}`);

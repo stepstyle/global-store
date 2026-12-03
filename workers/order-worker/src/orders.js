@@ -12,7 +12,7 @@ import { initialNotifications, processNotifications } from './notify.js';
 import { autoReviewCreationFields, runAutoReview, isTestStop } from './autoreview.js';
 import { WORKER_VERSION } from './config.js';
 import { log } from './http.js';
-import { loadGiftForOrder, openCampaign, phoneKey, prizeAdjustment, secondOrderWindowMs, firstDeliveryMs, accountSeqPath, accountSeqBump, accountSeqGuardedBump, GENERIC_GIFT_PRODUCT } from './wheel.js';
+import { loadGiftForOrder, openCampaign, phoneKey, prizeAdjustment, meetsMin, secondOrderWindowMs, firstDeliveryMs, accountSeqPath, accountSeqBump, accountSeqGuardedBump, GENERIC_GIFT_PRODUCT } from './wheel.js';
 import { redeemGuestForPhone, TICKET_RE } from './wheel-guest.js';
 import { TRACKING_KEY_HASH_RE, normalizeTrackingKey, hashTrackingKey, sameHex, projectSummary } from './tracking.js';
 
@@ -84,9 +84,17 @@ async function buildAndCommit(fs, cfg, { input, hash, mode, existingOrder, strip
   const paidSubtotal = Math.round((Number(pricing.subtotal) - Number(pricing.volumeDiscount ?? pricing.discount ?? 0)) * 1000) / 1000;
   const campaign = wheel?.campaign || null;
   const prizeMin = gift ? (gift.minOrderJod ?? campaign?.minOrderJod ?? null) : null;
-  if (gift && !(campaign && prizeMin !== null && qualifyingSubtotal >= prizeMin)) {
+  // the rule ('gte' / 'gt' = strictly MORE than) is the one fixed with the prize when it was won
+  const prizeRule = gift ? (gift.minOrderRule || 'gte') : null;
+  if (gift && !(campaign && prizeMin !== null && meetsMin(qualifyingSubtotal, prizeMin, prizeRule))) {
     log('order.wheel_refused', { orderId: v.id, code: 'WHEEL_MIN_ORDER' });
-    return { ok: false, conflict: false, wheelRefused: { code: 'WHEEL_MIN_ORDER', minOrderJod: prizeMin } };
+    return { ok: false, conflict: false, wheelRefused: { code: 'WHEEL_MIN_ORDER', minOrderJod: prizeMin, minOrderRule: prizeRule } };
+  }
+  // a free-delivery prize on an order whose delivery costs nothing (or is not known) would be a reward in name only:
+  // refused before any write — the prize stays available for an order that really pays a delivery fee
+  if (gift && gift.type === 'free_delivery' && !(Number(pricing.shippingWaived) > 0)) {
+    log('order.wheel_refused', { orderId: v.id, code: 'WHEEL_DELIVERY_ALREADY_FREE' });
+    return { ok: false, conflict: false, wheelRefused: { code: 'WHEEL_DELIVERY_ALREADY_FREE' } };
   }
   if (gift && !reserves) return { ok: false, conflict: false, wheelRefused: { code: 'WHEEL_OFF' } };
   let reservation = null;
@@ -187,7 +195,7 @@ async function buildAndCommit(fs, cfg, { input, hash, mode, existingOrder, strip
           campaignId: wheel.campaignId, uid: wheel?.uid || verifiedUid, spinId: gift?.spinId ?? null, prizeId: gift?.prizeId ?? null,
           prizeType: gift?.type ?? null, prizeLabel: gift?.label ?? null, prizeMinOrderJod: prizeMin,
           discountJod: pricing.wheelDiscount ?? 0, shippingWaivedJod: pricing.shippingWaived ?? 0,
-          qualifyingSubtotal, paidSubtotal, chanceEligible: qualifyingSubtotal >= campaign.minOrderJod,
+          qualifyingSubtotal, paidSubtotal, chanceEligible: meetsMin(qualifyingSubtotal, campaign.minOrderJod, campaign.minOrderRule || 'gte'),
           giftOnCancel: campaign.giftOnCancel, freeFirstChance: campaign.freeFirstChance, phoneKey: phoneGift?.key ?? null,
           // second-order prizes: their window after the account's first delivery (src/wheel.js), carried for fulfilment.js
           secondOrderHours: secondOrderWindowMs(cfg) / 3_600_000,

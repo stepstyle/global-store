@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { getFirebaseAuth } from '../../services/firebase';
 import type { SubmitDeps } from '../../services/orderSubmit';
 import { BACKEND_ENABLED } from '../../config/deployEnv';
-import { agreedTemplate, launchCampaign, LAUNCH_BUDGET_JOD, LAUNCH_DAYS, getWheelAdmin, getWheelSpins, newSlotId, saveWheelCampaign, slotShares, suggestedWeights, suggestForBudget, projectBudget, DEFAULT_ASSUMPTIONS, tierW, TIERS, TIER_AR, TIER_SHORT_AR, type AdminCampaign, type AdminFailure, type AdminSlot, type AdminSpinRow, type AdminWheel, type Tier } from '../../services/wheelAdmin';
+import { agreedTemplate, launchCampaign, LAUNCH_BUDGET_JOD, LAUNCH_DAYS, decCampaign, DEC_BUDGET_JOD, worstCase, storableDraft, getWheelAdmin, getWheelSpins, newSlotId, saveWheelCampaign, slotShares, suggestedWeights, suggestForBudget, projectBudget, DEFAULT_ASSUMPTIONS, tierW, TIERS, TIER_AR, TIER_SHORT_AR, type AdminCampaign, type AdminFailure, type AdminSlot, type AdminSpinRow, type AdminWheel, type Tier } from '../../services/wheelAdmin';
 import { checkCampaign } from '../../../workers/order-worker/src/wheel.js';
 
 const TYPE_AR: Record<AdminSlot['type'], string> = { gift: 'هدية', discount: 'خصم نقدي', free_delivery: 'توصيل مجاني', none: 'حظ أوفر' };
@@ -90,7 +90,8 @@ export default function WheelAdmin() {
     if (!draft || saving) return;
     setSaving(true);
     setSaveMsg(null);
-    const res = await saveWheelCampaign(workerUrl, await token(), deps, draft, data?.updateTime ?? null);
+    if (draft.prizes.some((p) => p.typePending)) { setSaving(false); return; }
+    const res = await saveWheelCampaign(workerUrl, await token(), deps, storableDraft(draft), data?.updateTime ?? null);
     setSaving(false);
     if (res.ok === true) {
       const v = (res as { ok: true; value: AdminWheel }).value;
@@ -126,6 +127,7 @@ export default function WheelAdmin() {
           <p className="font-bold text-slate-700">لا توجد حملة بعد.</p>
           <button type="button" className="mt-3 rounded-xl bg-ink-900 px-4 py-2 font-black text-white" onClick={() => setDraft(agreedTemplate())} data-testid="wheel-admin-template">إنشاء الحملة من الجوائز المتفق عليها (كلها موقوفة، بلا أوزان)</button>
           <button type="button" className="mt-3 ms-2 rounded-xl border border-gold-300 bg-gold-50 px-4 py-2 font-black text-ink-900" onClick={() => setDraft(launchCampaign())} data-testid="wheel-admin-launch">تعبئة الحملة الافتتاحية ({LAUNCH_BUDGET_JOD} د.أ، {LAUNCH_DAYS} يومًا من الآن) — مسودة للمراجعة</button>
+          <button type="button" className="mt-3 ms-2 rounded-xl border border-emerald-300 bg-emerald-50 px-4 py-2 font-black text-ink-900" onClick={() => setDraft(decCampaign())} data-testid="wheel-admin-dec">حملة إعلان ديسمبر (9 خانات، {DEC_BUDGET_JOD} د.أ، 4 ديسمبر 02:44 – 10 ديسمبر 02:44) — مسودة للمراجعة</button>
           <p className="mt-2 text-xs font-bold text-slate-500">لا يُحفظ شيء قبل الضغط على «حفظ». الجوائز مجهولة التكلفة تبقى موقوفة.</p>
         </div>
       ) : (
@@ -142,6 +144,12 @@ export default function WheelAdmin() {
               <div><label className={lbl}>البداية</label><input type="datetime-local" className={field} value={toLocal(draft.startsAt)} onChange={(e) => setC({ startsAt: fromLocal(e.target.value) || draft.startsAt })} /></div>
               <div><label className={lbl}>النهاية</label><input type="datetime-local" className={field} value={toLocal(draft.endsAt)} onChange={(e) => setC({ endsAt: fromLocal(e.target.value) || draft.endsAt })} /></div>
               <div><label className={lbl}>الحد الأدنى العام (د.أ) — لكسب لفة جديدة</label><input type="number" min="0" step="0.5" className={field} value={draft.minOrderJod} onChange={(e) => setC({ minOrderJod: numIn(e.target.value) })} /></div>
+              <div><label className={lbl}>شرط الحد الأدنى</label>
+                <select className={field} value={draft.minOrderRule || 'gte'} onChange={(e) => setC({ minOrderRule: e.target.value as 'gte' | 'gt' })} data-testid="wheel-admin-min-rule">
+                  <option value="gt">أكثر من الحد (5 د.أ بالضبط لا تكفي)</option>
+                  <option value="gte">الحد فأكثر (5 د.أ تكفي)</option>
+                </select>
+              </div>
               <div><label className={lbl}>الميزانية القصوى (د.أ)</label><input type="number" min="0" step="1" className={field} value={draft.budgetJod} onChange={(e) => setC({ budgetJod: numIn(e.target.value) })} data-testid="wheel-admin-budget" /></div>
               <div><label className={lbl}>سقف التكلفة لكل 100 طلب مُسلَّم (د.أ)</label><input type="number" min="0" step="0.5" className={field} value={draft.budgetPer100Jod ?? 12} onChange={(e) => setC({ budgetPer100Jod: numIn(e.target.value) })} data-testid="wheel-admin-per100" /></div>
               <div><label className={lbl}>رصيد افتتاحي قبل أول التسليمات (د.أ)</label><input type="number" min="0" step="0.5" className={field} value={draft.budgetStartJod ?? 0} onChange={(e) => setC({ budgetStartJod: numIn(e.target.value) })} data-testid="wheel-admin-start" /></div>
@@ -184,6 +192,12 @@ export default function WheelAdmin() {
                     <button type="button" onClick={() => move(i, 1)} className="rounded-lg border px-2 text-sm" aria-label="أسفل">↓</button>
                     <button type="button" onClick={() => remove(i)} className="rounded-lg border border-red-200 px-2 text-sm text-red-700" aria-label="حذف">✕</button>
                   </div>
+                  {p.typePending && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-red-300 bg-red-50 p-2 text-xs font-black text-red-900" data-testid="wheel-admin-type-pending">
+                      <span>نوع هذه الخانة لم يُحسم: اختر «خصم نقدي» أو «هدية» من القائمة أعلاه وقيمتها وتكلفتها، ثم أكّد. الحفظ متوقف حتى ذلك.</span>
+                      <button type="button" className="rounded-lg bg-red-700 px-2 py-1 text-white" onClick={() => setSlot(i, { typePending: false })} data-testid="wheel-admin-type-confirm">تم اختيار النوع</button>
+                    </div>
+                  )}
                   <div className="mt-2 grid grid-cols-2 gap-2 md:grid-cols-6">
                     <div><label className={lbl}>المعرّف</label><input className={field} value={p.id} onChange={(e) => setSlot(i, { id: e.target.value.toLowerCase() })} dir="ltr" /></div>
                     {TIERS.map((t) => (
@@ -200,6 +214,14 @@ export default function WheelAdmin() {
                             <select className={field} value={p.appliesTo || 'this_order'} onChange={(e) => setSlot(i, { appliesTo: e.target.value as 'this_order' | 'next_order' })}>
                               <option value="this_order">هذا الطلب</option>
                               <option value="next_order">الطلب الثاني (بعد طلب مُسلَّم)</option>
+                            </select>
+                          </div>
+                        )}
+                        {p.type === 'gift' && (
+                          <div><label className={lbl}>تُحسب من</label>
+                            <select className={field} value={p.budget || 'cash'} onChange={(e) => setSlot(i, { budget: e.target.value as 'cash' | 'inkind' })} data-testid="wheel-admin-bucket">
+                              <option value="cash">ميزانية الجوائز المالية</option>
+                              <option value="inkind">هدية عينية — سجل مستقل (بتكلفتها الفعلية)</option>
                             </select>
                           </div>
                         )}
@@ -249,6 +271,7 @@ export default function WheelAdmin() {
                       <span>المستخدم: <b>{b.usedPct}%</b></span>
                     </div>
                     <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-white/70"><div className="h-full rounded-full bg-current" style={{ width: `${Math.min(100, b.usedPct)}%` }} /></div>
+                    <p className="mt-2 text-xs" data-testid="wheel-admin-inkind-state">الهدايا العينية (خارج الميزانية، بتكلفتها الفعلية): محجوز <b>{b.inkindHeldJod ?? 0} د.أ</b> · مصروف <b>{b.inkindSpentJod ?? 0} د.أ</b></p>
                     <p className="mt-2 text-[11px]">المسموح = الأقل بين الميزانية القصوى ({b.capJod} د.أ) و(الرصيد الافتتاحي {b.startJod} د.أ + {b.per100Jod ?? '—'} د.أ لكل 100 طلب مُسلَّم). الجائزة التي لا يكفيها المتاح لا تُسحب ولا تظهر.{b.usedPct >= 80 ? ' ⚠️ اقتربت الحملة من حدّها.' : ''}</p>
                   </div>
                 );
@@ -279,7 +302,9 @@ export default function WheelAdmin() {
           )}
 
           <div className="flex flex-wrap items-center gap-3">
-            <button type="button" onClick={save} disabled={saving || !!check?.errors.length} className="rounded-2xl bg-ink-900 px-6 py-3 font-black text-white disabled:opacity-50" data-testid="wheel-admin-save">{saving ? 'جارٍ الحفظ…' : 'حفظ الإعدادات'}</button>
+            {(() => { const w = worstCase(draft); return <p className="w-full text-xs font-bold text-slate-600" data-testid="wheel-admin-worst">أقصى ما يمكن أن تكلّفه الكميات: جوائز مالية {w.cashJod} د.أ من {draft.budgetJod} د.أ · هدايا عينية {w.inkindJod} د.أ (سجل مستقل)</p>; })()}
+            {draft.prizes.some((p) => p.typePending) && <p className="w-full text-xs font-black text-red-700">لا يمكن الحفظ: نوع خانة لم يُحسم بعد.</p>}
+            <button type="button" onClick={save} disabled={saving || !!check?.errors.length || draft.prizes.some((p) => p.typePending)} className="rounded-2xl bg-ink-900 px-6 py-3 font-black text-white disabled:opacity-50" data-testid="wheel-admin-save">{saving ? 'جارٍ الحفظ…' : 'حفظ الإعدادات'}</button>
             <button type="button" onClick={() => { void load(); setSaveMsg(null); }} className="rounded-2xl border border-slate-200 px-5 py-3 font-black text-slate-700">إعادة التحميل (تجاهل التعديلات)</button>
           </div>
           {saveMsg && (

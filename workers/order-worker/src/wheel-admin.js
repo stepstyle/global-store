@@ -29,7 +29,7 @@ function campaignJson(raw) {
 /** what is written: ONLY the fields checkCampaign understood (normalised), dates as Firestore timestamps */
 function storable(c, actorUid) {
   return {
-    active: c.active, minOrderJod: c.minOrderJod, budgetJod: c.budgetJod, budgetPer100Jod: c.budgetPer100Jod, budgetStartJod: c.budgetStartJod, noPrizeWeight: c.noPrizeWeight,
+    active: c.active, minOrderJod: c.minOrderJod, minOrderRule: c.minOrderRule, budgetJod: c.budgetJod, budgetPer100Jod: c.budgetPer100Jod, budgetStartJod: c.budgetStartJod, noPrizeWeight: c.noPrizeWeight,
     startsAt: new Date(c.startsAt), endsAt: new Date(c.endsAt), giftOnCancel: c.giftOnCancel,
     freeFirstChance: c.freeFirstChance, openGiftsPerPhone: c.openGiftsPerPhone, prizeValidDays: c.prizeValidDays, terms: c.terms,
     prizes: c.prizes.map((p) => ({
@@ -37,7 +37,7 @@ function storable(c, actorUid) {
       weight: p.weight, weights: p.weights, costConfirmed: p.costConfirmed === true, active: p.active, startsAt: p.startsAt === null ? null : new Date(p.startsAt), endsAt: p.endsAt === null ? null : new Date(p.endsAt),
       ...(p.type === 'none' ? {} : {
         quantity: p.quantity, unitCostJod: p.unitCostJod, valueJod: p.valueJod, minOrderJod: p.minOrderJod, appliesTo: p.appliesTo,
-        productId: p.productId, variantId: p.variantId, validDays: p.validDays,
+        productId: p.productId, variantId: p.variantId, validDays: p.validDays, budget: p.budget,
       }),
     })),
     updatedBy: actorUid, updatedAt: new Date(),
@@ -59,6 +59,8 @@ export async function adminWheelGet(fs, cfg) {
     deliveredOrders: b.deliveredOrders, allowanceJod: jod(b.allowanceMils), capJod: jod(b.capMils), heldJod: jod(b.heldMils), spentJod: jod(b.spentMils),
     availableJod: jod(b.availableMils), usedPct: b.allowanceMils > 0 ? Math.round(((b.heldMils + b.spentMils) / b.allowanceMils) * 1000) / 10 : (b.heldMils + b.spentMils > 0 ? 100 : 0),
     per100Jod: check.campaign?.budgetPer100Jod ?? 12, startJod: check.campaign?.budgetStartJod ?? 0,
+    // physical gifts outside the cash cap: their real cost, in their own record (never part of the figures above)
+    inkindHeldJod: jod(b.inkindHeldMils), inkindSpentJod: jod(b.inkindSpentMils),
   };
   return { status: 200, body: { ok: true, mode: cfg.wheelMode, campaignId: cid, prizeHoldMinutes: cfg.wheelPrizeHoldMinutes ?? 60, exists: doc.exists, updateTime: doc.exists ? doc.updateTime : null, campaign: campaignJson(raw), errors: check.errors, warnings: check.warnings, pool, budget } };
 }

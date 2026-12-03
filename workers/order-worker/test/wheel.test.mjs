@@ -248,8 +248,10 @@ test('W15 who earns a chance: signed-in + paid products >= minimum only (never g
 });
 
 test('W16 prize out of stock when ordering: refused, nothing written, prize kept', async () => {
-  await seedProducts({ 'p-hundred': { name: 'مئة', price: 1, stock: 0 } });
+  // the last piece goes AFTER the win (a gift without stock is never drawn: wheel-dec-campaign DC12)
+  await seedProducts({ 'p-hundred': { name: 'مئة', price: 1, stock: 1 } });
   const s = await spin(ALICE);
+  await seedProducts({ 'p-hundred': { name: 'مئة', price: 1, stock: 0 } });
   const { o, r } = await order(ALICE, { spinId: s.body.result.spinId });
   assert.equal(r.status, 422);
   assert.equal(r.body.code, 'WHEEL_PRIZE_UNAVAILABLE');

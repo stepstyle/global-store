@@ -17,9 +17,27 @@
 
 import { encodeFields, decodeFields, isConflict } from './firestore.js';
 import { log } from './http.js';
+import { resolveLine, reservedOf } from './reservations.js';
 
 export const NO_PRIZE = 'none';
 const DAY_MS = 86_400_000;
+/** how a prize minimum is met: 'gte' products >= min (older campaigns) · 'gt' products strictly MORE than min */
+export const MIN_RULES = Object.freeze(['gte', 'gt']);
+/** the ledger of a prize's cost: 'cash' = the campaign budget cap · 'inkind' = physical gift, own counters (not the cap) */
+export const BUDGETS = Object.freeze(['cash', 'inkind']);
+/**
+ * Does a products subtotal (server prices, before the wheel prize, without delivery) meet a minimum? Compared in
+ * thousandths of a JOD (exact integers: 5.000 is never "more than 5" through a float rounding).
+ */
+export function meetsMin(subtotalJod, minJod, rule = 'gte') {
+  if (typeof minJod !== 'number' || !Number.isFinite(minJod)) return false;
+  const s = Math.round(Number(subtotalJod) * 1000);
+  const m = Math.round(minJod * 1000);
+  if (!Number.isFinite(s)) return false;
+  return rule === 'gt' ? s > m : s >= m;
+}
+/** the ledger of a prize / stored result ('inkind' only when explicitly so) */
+export const bucketOf = (p) => (p?.budget === 'inkind' || p?.costBucket === 'inkind' ? 'inkind' : 'cash');
 
 /**
  * Per-campaign key of a delivery phone number: HMAC-SHA256 with a SERVER-ONLY secret (WHEEL_PHONE_SECRET, never sent
@@ -216,6 +234,9 @@ export function checkCampaign(raw) {
   const startsAt = ms(raw.startsAt);
   const endsAt = ms(raw.endsAt);
   if (minOrderJod === null || minOrderJod < 0) fail('الحد الأدنى العام للطلب غير صالح');
+  // how a minimum is met (owner 2026-12-03: «أكثر من 5 دنانير» = 'gt', strictly MORE than; older campaigns: 'gte')
+  const minOrderRule = raw.minOrderRule === undefined || raw.minOrderRule === null ? 'gte' : raw.minOrderRule;
+  if (!MIN_RULES.includes(minOrderRule)) fail('طريقة احتساب الحد الأدنى غير صالحة');
   if (budgetJod === null || budgetJod < 0) fail('ميزانية الحملة غير صالحة');
   // the owner's planning ceiling: prize cost per 100 DELIVERED orders (12 JOD), plus an opening amount the campaign may
   // spend before any order is delivered (default 0: no prize can be drawn before the first deliveries)
@@ -239,6 +260,7 @@ export function checkCampaign(raw) {
   if (prizeValidDays === null || prizeValidDays < 1 || prizeValidDays > 365) fail('مدة صلاحية الجائزة يجب أن تكون بين 1 و365 يومًا');
   const prizes = [];
   let worstCaseCost = 0;
+  let worstCaseInkind = 0;
   for (const [i, p] of (Array.isArray(raw.prizes) ? raw.prizes : []).entries()) {
     const at = `الخانة ${i + 1}`;
     if (!p || typeof p !== 'object') { fail(`${at}: بيانات غير صالحة`); continue; }
@@ -292,8 +314,16 @@ export function checkCampaign(raw) {
     const validDays = p.validDays === undefined || p.validDays === null ? null : int(p.validDays);
     if (validDays !== null && (validDays < 1 || validDays > 365)) { fail(`${at}: صلاحية الجائزة بين 1 و365 يومًا`); continue; }
     if (type === 'discount' && pMin !== null && valueJod >= pMin) fail(`${at}: الخصم (${valueJod} د.أ) يجب أن يكون أقل من الحد الأدنى للطلب (${pMin} د.أ)`);
-    worstCaseCost += quantity * unitCostJod;
-    prizes.push({ ...display, quantity, unitCostJod, valueJod: valueJod ?? 0, minOrderJod: pMin, appliesTo, productId, variantId, validDays });
+    // which ledger the prize's cost goes to: 'cash' (default: the campaign budget cap) or 'inkind' (a physical gift —
+    // the watch / the toy — owner 2026-12-03: NOT taken from the cash cap, but its REAL cost is recorded in its own
+    // counters and its number is capped by its quantity; a cost of 0 is refused, never recorded as free)
+    const budget = p.budget === undefined || p.budget === null ? 'cash' : p.budget;
+    if (!BUDGETS.includes(budget)) { fail(`${at}: نوع الميزانية غير صالح`); continue; }
+    if (budget === 'inkind' && type !== 'gift') { fail(`${at}: «هدية عينية خارج الميزانية» متاحة للهدايا فقط`); continue; }
+    if (budget === 'inkind' && !(unitCostJod > 0)) { fail(`${at}: الهدية العينية تحتاج تكلفتها الفعلية على المكتبة (لا تُسجَّل صفرًا)`); continue; }
+    if (budget === 'inkind') worstCaseInkind += quantity * unitCostJod;
+    else worstCaseCost += quantity * unitCostJod;
+    prizes.push({ ...display, quantity, unitCostJod, valueJod: valueJod ?? 0, minOrderJod: pMin, appliesTo, productId, variantId, validDays, budget });
     // ---- warnings (never block) ----
     const value = type === 'gift' ? (valueJod ?? unitCostJod) : valueJod;
     if (value >= 4 && pMin < BIG_PRIZE_SUGGESTED_MIN_JOD) warnings.push(`${at} «${label}»: قيمتها ${value} د.أ وحدّها الأدنى ${pMin} د.أ فقط — قد تسبب خسارة؛ يُقترح ${BIG_PRIZE_SUGGESTED_MIN_JOD} د.أ`);
@@ -308,6 +338,7 @@ export function checkCampaign(raw) {
   if (new Set(prizes.map((p) => p.id)).size !== prizes.length) fail('معرّفات الخانات مكررة');
   // the budget can never be exceeded: every prize quantity at its cost must fit in it
   if (budgetJod !== null && worstCaseCost > budgetJod + 1e-9) fail(`مجموع تكلفة كل الجوائز (${round3(worstCaseCost)} د.أ) يتجاوز الميزانية (${budgetJod} د.أ)`);
+  if (worstCaseInkind > 0) warnings.push(`الهدايا العينية خارج الميزانية: حتى ${round3(worstCaseInkind)} د.أ بتكلفتها الفعلية (تُسجَّل في سجل مستقل)`);
   const noneSlots = prizes.filter((p) => p.type === 'none');
   if (raw.active === true && noneSlots.length < 3 && prizes.length) warnings.push(`عدد خانات «حظ أوفر» ${noneSlots.length} (المتفق عليه 3)`);
   const TIER_AR = { new: 'جديد', returning: 'راجع', loyal: 'دائم' };
@@ -326,7 +357,7 @@ export function checkCampaign(raw) {
   if (raw.active === true && budgetPer100Jod !== null && budgetStartJod === 0 && prizes.some((p) => p.type !== 'none' && p.active)) warnings.push('الرصيد الافتتاحي 0: لن تُسحب أي جائزة قبل تسليم أول الطلبات (12 د.أ لكل 100 طلب مُسلَّم تُضاف تدريجيًا)');
   if (errors.length) return { campaign: null, errors, warnings };
   return {
-    campaign: { freeFirstChance: raw.freeFirstChance !== false, openGiftsPerPhone, prizeValidDays, active: raw.active === true, minOrderJod, budgetJod, budgetPer100Jod, budgetStartJod, noPrizeWeight, startsAt, endsAt, giftOnCancel: raw.giftOnCancel, prizes, terms: typeof raw.terms === 'string' ? raw.terms.slice(0, 2000) : '' },
+    campaign: { freeFirstChance: raw.freeFirstChance !== false, openGiftsPerPhone, prizeValidDays, active: raw.active === true, minOrderJod, minOrderRule, budgetJod, budgetPer100Jod, budgetStartJod, noPrizeWeight, startsAt, endsAt, giftOnCancel: raw.giftOnCancel, prizes, terms: typeof raw.terms === 'string' ? raw.terms.slice(0, 2000) : '' },
     errors,
     warnings,
   };
@@ -382,7 +413,7 @@ export function displaySlots(campaign, remainingById, now = Date.now(), tier = '
   const total = drawable.reduce((s, p) => s + tierWeight(p, tier), 0) + (campaign.noPrizeWeight || 0);
   return campaign.prizes.filter(shown).map((p) => ({
     id: p.id, type: p.type, label: p.label, description: p.description, icon: p.icon, color: p.color, imageUrl: p.imageUrl,
-    valueJod: p.valueJod, minOrderJod: p.minOrderJod, appliesTo: p.appliesTo,
+    valueJod: p.valueJod, minOrderJod: p.minOrderJod, minOrderRule: campaign.minOrderRule || 'gte', appliesTo: p.appliesTo,
     chance: total > 0 && drawable.includes(p) ? Math.round((tierWeight(p, tier) / total) * 1000) / 1000 : 0,
   }));
 }
@@ -403,6 +434,8 @@ export const spinTerms = (s) => ({
   type: s.prizeType || (s.status === NO_PRIZE ? 'none' : 'gift'),
   valueJod: typeof s.valueJod === 'number' ? s.valueJod : 0,
   minOrderJod: typeof s.minOrderJod === 'number' ? s.minOrderJod : null,
+  // fixed at spin time with the prize (results stored before the rule existed: 'gte', what they were shown)
+  minOrderRule: s.minOrderRule === 'gt' ? 'gt' : 'gte',
   appliesTo: s.appliesTo === 'next_order' ? 'next_order' : 'this_order',
 });
 const publicSpin = (s) => (s ? {
@@ -428,12 +461,34 @@ async function readCampaign(fs, cfg) {
   return { doc, campaign: doc.exists ? validCampaign(decodeFields(doc.fields)) : null };
 }
 
-/** what can still be won: the pool, MINUS every prize the campaign's budget cannot pay now (budget-aware) */
+/**
+ * A gift that is a catalogue product is only drawn while that product has stock to give: stock - open reservations
+ * >= 1 (read now; a product gone / untracked / sold out = cannot be won). The order that uses it reserves it like any
+ * line and is still refused WHEEL_PRIZE_UNAVAILABLE if the last piece went meanwhile. Gifts without a product: their
+ * quantity (pool) is the stock the owner set aside. Returns the pool with those prizes at 0.
+ */
+export async function withGiftStock(fs, campaign, pool) {
+  const gifts = (campaign?.prizes || []).filter((p) => p.type === 'gift' && p.productId && (pool.get(p.id) ?? 0) > 0);
+  if (!gifts.length) return pool;
+  const pids = [...new Set(gifts.map((p) => p.productId))];
+  const docs = await fs.batchGet([...pids.map((pid) => `products/${pid}`), ...pids.map((pid) => `stockReservations/${pid}`)]);
+  const out = new Map(pool);
+  for (const p of gifts) {
+    const i = pids.indexOf(p.productId);
+    const r = resolveLine({ productId: p.productId, variantId: p.variantId || null }, docs[i]);
+    const available = r.warning ? 0 : r.stock - reservedOf(docs[pids.length + i], p.variantId || null);
+    if (!(available >= 1)) out.set(p.id, 0);
+  }
+  return out;
+}
+
+/** what can still be won: the pool, MINUS every prize the campaign's budget cannot pay now (budget-aware) and every
+ * product gift without stock */
 async function poolRemaining(fs, cid, campaign) {
   const prizes = (campaign?.prizes || []).filter((p) => p.type !== 'none');
   const docs = prizes.length ? await fs.batchGet([...prizes.map((p) => `wheelPool/${cid}_${p.id}`), budgetPath(cid)]) : [];
   const pool = new Map(prizes.map((p, i) => [p.id, docs[i].exists ? Number(decodeFields(docs[i].fields).remaining) || 0 : 0]));
-  return campaign ? affordable(campaign, pool, budgetState(campaign, docs[prizes.length])) : pool;
+  return campaign ? withGiftStock(fs, campaign, affordable(campaign, pool, budgetState(campaign, docs[prizes.length]))) : pool;
 }
 
 // ------------------------------------------------------------------ campaign BUDGET (owner: 12 JOD per 100 delivered orders)
@@ -459,24 +514,47 @@ export function budgetState(campaign, doc) {
   const per100 = campaign?.budgetPer100Jod;
   const earnedMils = per100 === null || per100 === undefined ? capMils : Math.round((campaign?.budgetStartJod ?? 0) * 1000) + Math.round((per100 * 1000 * deliveredOrders) / 100);
   const allowanceMils = Math.min(capMils, earnedMils);
-  return { deliveredOrders, heldMils, spentMils, capMils, allowanceMils, availableMils: allowanceMils - heldMils - spentMils };
+  // physical gifts outside the cash cap (owner 2026-12-03): their REAL cost, own counters, never part of availableMils
+  const inkindHeldMils = Number(d.inkindHeldMils) || 0;
+  const inkindSpentMils = Number(d.inkindSpentMils) || 0;
+  return { deliveredOrders, heldMils, spentMils, capMils, allowanceMils, availableMils: allowanceMils - heldMils - spentMils, inkindHeldMils, inkindSpentMils };
 }
 /** the pool as the BUDGET allows it: a prize whose cost does not fit in what is available counts as sold out */
 export function affordable(campaign, pool, b) {
   const out = new Map(pool);
-  for (const p of campaign.prizes) if (p.type !== 'none' && costMils(p) > b.availableMils) out.set(p.id, 0);
+  // an in-kind gift is limited by its quantity (pool) and its stock, not by the cash cap
+  for (const p of campaign.prizes) if (p.type !== 'none' && bucketOf(p) === 'cash' && costMils(p) > b.availableMils) out.set(p.id, 0);
   return out;
 }
 /** budget writes: the spin's hold (conditional on the version read) and the releases / moves (unconditional) */
-export const budgetHold = (fs, cid, doc, mils) => (doc.exists
-  ? { update: { name: fs.name(budgetPath(cid)), fields: {} }, updateMask: { fieldPaths: [] }, updateTransforms: [{ fieldPath: 'heldMils', increment: { integerValue: String(mils) } }], currentDocument: { updateTime: doc.updateTime } }
-  : { update: { name: fs.name(budgetPath(cid)), fields: encodeFields({ campaignId: cid, deliveredOrders: 0, heldMils: mils, spentMils: 0 }) }, currentDocument: { exists: false } });
+// the hold of a CASH prize is conditional on the version read (two spins can never spend the same JOD); an in-kind
+// gift's hold is recorded in its own counter with the same precondition (its pool unit is the real limit)
+export const heldField = (bucket) => (bucket === 'inkind' ? 'inkindHeldMils' : 'heldMils');
+export const spentField = (bucket) => (bucket === 'inkind' ? 'inkindSpentMils' : 'spentMils');
+export const budgetHold = (fs, cid, doc, mils, bucket = 'cash') => (doc.exists
+  ? { update: { name: fs.name(budgetPath(cid)), fields: {} }, updateMask: { fieldPaths: [] }, updateTransforms: [{ fieldPath: heldField(bucket), increment: { integerValue: String(mils) } }], currentDocument: { updateTime: doc.updateTime } }
+  : { update: { name: fs.name(budgetPath(cid)), fields: encodeFields({ campaignId: cid, deliveredOrders: 0, heldMils: 0, spentMils: 0, inkindHeldMils: 0, inkindSpentMils: 0, [heldField(bucket)]: mils }) }, currentDocument: { exists: false } });
 export const budgetMove = (fs, cid, fields) => ({
   update: { name: fs.name(budgetPath(cid)), fields: encodeFields({ campaignId: cid }) }, updateMask: { fieldPaths: ['campaignId'] },
   updateTransforms: Object.entries(fields).filter(([, v]) => v).map(([fieldPath, v]) => ({ fieldPath, increment: { integerValue: String(v) } })),
 });
 /** the release of a prize's held cost (its stored costMils; older results without it: nothing) */
-export const budgetRelease = (fs, sp) => (Number(sp?.costMils) > 0 ? [budgetMove(fs, sp.campaignId, { heldMils: -Number(sp.costMils) })] : []);
+export const budgetRelease = (fs, sp) => (Number(sp?.costMils) > 0 ? [budgetMove(fs, sp.campaignId, { [heldField(bucketOf(sp))]: -Number(sp.costMils) })] : []);
+/**
+ * What a DELIVERED order really cost for its prize (thousandths of a JOD), never more than the amount held:
+ *   discount       the discount the order actually got (ledger.wheel.discountJod)
+ *   free_delivery  the delivery fee actually waived (ledger.wheel.shippingWaivedJod) — the hold was the cap
+ *   gift           its recorded unit cost
+ * The difference held - actual goes back to the available budget in the same commit.
+ */
+export function actualCostMils(sp, w) {
+  const held = Math.max(0, Number(sp?.costMils) || 0);
+  const type = sp?.prizeType;
+  const real = type === 'discount' ? Math.round((Number(w?.discountJod) || 0) * 1000)
+    : type === 'free_delivery' ? Math.round((Number(w?.shippingWaivedJod) || 0) * 1000)
+    : held;
+  return Math.max(0, Math.min(held, real));
+}
 
 /**
  * Has this VERIFIED account an order that was really DELIVERED (not just created, not cancelled)? Read by the Worker
@@ -503,7 +581,7 @@ export async function wheelPublic(fs, cfg, { now = Date.now() } = {}) {
   const slots = open.ok ? displaySlots(campaign, await poolRemaining(fs, cfg.wheelCampaignId, campaign), now) : [];
   return {
     status: 200,
-    body: { ok: true, campaign: open.ok ? 'open' : open.code, slots, minOrderJod: campaign?.minOrderJod ?? null, prizeHoldMinutes: prizeHoldMs(cfg) / 60_000, terms: campaign?.terms ?? '' },
+    body: { ok: true, campaign: open.ok ? 'open' : open.code, slots, minOrderJod: campaign?.minOrderJod ?? null, minOrderRule: campaign?.minOrderRule ?? 'gte', prizeHoldMinutes: prizeHoldMs(cfg) / 60_000, terms: campaign?.terms ?? '' },
   };
 }
 
@@ -534,7 +612,7 @@ export async function wheelState(fs, cfg, uid, { now = Date.now() } = {}) {
     status: 200,
     body: {
       ok: true, mode: cfg.wheelMode, campaign: open.ok ? 'open' : open.code, tier, deliveredOrders: delivered,
-      minOrderJod: campaign?.minOrderJod ?? null, terms: campaign?.terms ?? '', prizeHoldMinutes: prizeHoldMs(cfg) / 60_000,
+      minOrderJod: campaign?.minOrderJod ?? null, minOrderRule: campaign?.minOrderRule ?? 'gte', terms: campaign?.terms ?? '', prizeHoldMinutes: prizeHoldMs(cfg) / 60_000,
       chancesLeft: open.ok ? Math.max(0, e.granted - e.used) : 0, spins, slots,
       // for the "second order" discount: true = the NEXT order is the account's actual second (one order, delivered)
       previousDelivered: sst ? sst.state === 'one_delivered' : null,
@@ -571,7 +649,7 @@ export async function spinWheel(fs, cfg, uid, { now = () => Date.now(), rand = s
     const remaining = new Map(pooled.map((p, i) => [p.id, poolDocs[i].exists ? Number(decodeFields(poolDocs[i].fields).remaining) || 0 : 0]));
     // the campaign budget decides too: a prize the budget cannot pay now is not drawn (like a sold-out prize)
     const budget = budgetState(campaign, budgetDoc);
-    const drawPool = affordable(campaign, remaining, budget);
+    const drawPool = await withGiftStock(fs, campaign, affordable(campaign, remaining, budget));
     const at = now();
     // a second-order prize this account can never use is not drawn (the wheel it is shown hides it too)
     // ...drawn with the weights of the account's tier (server-side count of delivered orders)
@@ -593,14 +671,14 @@ export async function spinWheel(fs, cfg, uid, { now = () => Date.now(), rand = s
       productId: prize?.productId ?? null, variantId: prize?.variantId ?? null,
       // the prize terms, FIXED now (spinTerms): what the customer was shown is what is applied later
       prizeType: prize ? prize.type : 'none',
-      ...(prize ? { valueJod: prize.valueJod, minOrderJod: prize.minOrderJod, appliesTo: prize.appliesTo, description: prize.description } : {}),
+      ...(prize ? { valueJod: prize.valueJod, minOrderJod: prize.minOrderJod, minOrderRule: campaign.minOrderRule || 'gte', appliesTo: prize.appliesTo, description: prize.description } : {}),
       // the verified account's e-mail, for the admin's prize log only (this collection is never readable by browsers)
       ...(email ? { email: String(email).slice(0, 200) } : {}),
       // issuedExpiry exists ONLY while the prize is unclaimed ('issued' / 'waiting'): the cron's query
       // (expireUnclaimedPrizes) reads exactly the expired unclaimed prizes, oldest first, and nothing else
       ...window,
       // the chances this result was drawn with (audit; never changed afterwards) + the cost it holds in the budget
-      tier, deliveredCount: delivered, ...(prize ? { costMils: costMils(prize) } : {}),
+      tier, deliveredCount: delivered, ...(prize ? { costMils: costMils(prize), costBucket: bucketOf(prize) } : {}),
       createdAt: new Date(at),
     };
     const writes = [
@@ -617,7 +695,7 @@ export async function spinWheel(fs, cfg, uid, { now = () => Date.now(), rand = s
       const i = pooled.findIndex((p) => p.id === prize.id);
       writes.push({ update: { name: fs.name(poolPaths[i]), fields: encodeFields({ remaining: remaining.get(prize.id) - 1 }) }, updateMask: { fieldPaths: ['remaining'] }, currentDocument: { updateTime: poolDocs[i].updateTime } });
       // the budget, on the version read: two spins can never spend the same JOD
-      if (costMils(prize) > 0) writes.push(budgetHold(fs, cid, budgetDoc, costMils(prize)));
+      if (costMils(prize) > 0) writes.push(budgetHold(fs, cid, budgetDoc, costMils(prize), bucketOf(prize)));
     }
     const r = await fs.commit(writes);
     if (r.ok) {
@@ -757,8 +835,10 @@ export async function wheelStatusWrites(fs, L, orderId, from, to, at) {
     }
     if (spin?.exists && decodeFields(spin.fields).status === 'reserved') {
       writes.push({ update: { name: fs.name(`wheelSpins/${w.spinId}`), fields: encodeFields({ status: 'consumed', consumedAt: at }) }, updateMask: { fieldPaths: ['status', 'consumedAt'] }, currentDocument: { updateTime: spin.updateTime } });
-      // its cost moves from held to SPENT (used by a delivered order)
-      { const c = Number(decodeFields(spin.fields).costMils) || 0; if (c > 0) writes.push(budgetMove(fs, w.campaignId, { heldMils: -c, spentMils: c })); }
+      // its cost moves from held to SPENT (used by a delivered order) — at what the order REALLY cost (a free delivery
+      // held at its cap is settled at the fee actually waived; the rest is available again), in its own ledger
+      { const sp = decodeFields(spin.fields); const c = Number(sp.costMils) || 0; const b = bucketOf(sp);
+        if (c > 0) writes.push(budgetMove(fs, w.campaignId, { [heldField(b)]: -c, [spentField(b)]: actualCostMils(sp, w) })); }
     }
     if (w.chanceEligible && w.uid) {
       const grant = await fs.get(`wheelGrants/${orderId}`);

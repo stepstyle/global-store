@@ -1763,8 +1763,12 @@ const Checkout: React.FC = () => {
                         : tr('تُطبَّق على طلبك كضيف دون أي حساب، ويتحقق منها النظام عند إرسال الطلب: جائزة افتتاحية واحدة لكل رقم هاتف خلال الحملة.', 'Applied to your guest order with no account; checked when the order is sent: one opening prize per phone number during the campaign.')}</span>
                     )}
                     {prizeFx.state === 'below_min' && (
-                      <span className="text-amber-800">
-                        {wheelPrize.type === 'gift'
+                      <span className="text-amber-800" data-testid="checkout-wheel-below-min" data-rule={prizeFx.rule} data-missing={prizeFx.missingJod}>
+                        {prizeFx.rule === 'gt'
+                          // «أكثر من X»: reaching X exactly is not enough — say so, with what the products total now
+                          ? tr(`مبروك! ربحت «${wheelPrize.label}». تُطبَّق على طلب قيمة منتجاته أكثر من ${prizeFx.minOrderJod} د.أ (بدون التوصيل). قيمة منتجاتك الآن: ${formatMoney(Math.max(0, prizeFx.minOrderJod - prizeFx.missingJod))} ${prizeFx.missingJod > 0 ? `ينقصك أكثر من ${formatMoney(prizeFx.missingJod)} لتستفيد منها.` : 'أضف أي منتج آخر لتستفيد منها.'} يمكنك إتمام الطلب بدونها وتبقى محفوظة حتى انتهاء صلاحيتها.`,
+                              `You won "${wheelPrize.label}". It applies to products worth more than ${prizeFx.minOrderJod} JOD (delivery not included); your products now: ${formatMoney(Math.max(0, prizeFx.minOrderJod - prizeFx.missingJod))} — ${prizeFx.missingJod > 0 ? `add more than ${formatMoney(prizeFx.missingJod)}` : 'add any other product'} to use it. You can order without it; it stays until it expires.`)
+                          : wheelPrize.type === 'gift'
                           ? tr(`مبروك! ظهرت لك ${wheelPrize.label}، وتحتاج إلى إكمال مشترياتك حتى ${prizeFx.minOrderJod} دينارًا لاستحقاقها عند تأكيد الطلب (ينقصك ${formatMoney(prizeFx.missingJod)}).`, `You won ${wheelPrize.label}; complete your products to ${prizeFx.minOrderJod} JOD to receive it with the order (${formatMoney(prizeFx.missingJod)} to go).`)
                           : tr(`تحتاج إلى إكمال مشترياتك حتى ${prizeFx.minOrderJod} دينارًا لاستخدامها (ينقصك ${formatMoney(prizeFx.missingJod)}). يمكنك إتمام الطلب بدونها وتبقى الجائزة محفوظة حتى انتهاء صلاحيتها.`, `Complete your products to ${prizeFx.minOrderJod} JOD to use it (${formatMoney(prizeFx.missingJod)} to go). You can order without it; the prize stays until it expires.`)}
                       </span>

@@ -159,7 +159,7 @@ test('B07 admin: allowance, held, spent, available and % used — read from the 
   await spin(uidN('adm'));
   const r = await callWorker(env(), { path: '/admin/wheel', headers: await authH(OWNER) });
   assert.equal(r.status, 200, r.text);
-  assert.deepEqual(r.body.budget, { deliveredOrders: 0, allowanceJod: 2, capJod: 500, heldJod: 1, spentJod: 0, availableJod: 1, usedPct: 50, per100Jod: 12, startJod: 2 });
+  assert.deepEqual(r.body.budget, { deliveredOrders: 0, allowanceJod: 2, capJod: 500, heldJod: 1, spentJod: 0, availableJod: 1, usedPct: 50, per100Jod: 12, startJod: 2, inkindHeldJod: 0, inkindSpentJod: 0 });
   await seed({ start: 0 });
   const w = await callWorker(env(), { path: '/admin/wheel', headers: await authH(OWNER) });
   assert.ok(w.body.warnings.some((x) => /الرصيد الافتتاحي 0/.test(x)));
