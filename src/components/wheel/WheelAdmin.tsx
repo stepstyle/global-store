@@ -228,7 +228,15 @@ export default function WheelAdmin() {
                             </select>
                           </div>
                         )}
-                        {p.type === 'gift' && <div><label className={lbl}>منتج الهدية (اختياري — للمخزون)</label><input className={field} value={p.productId || ''} onChange={(e) => setSlot(i, { productId: e.target.value.trim() || null })} dir="ltr" placeholder="product id" /></div>}
+                        {p.type === 'gift' && p.options?.length ? (
+                          <div className="sm:col-span-2" data-testid="wheel-admin-options"><label className={lbl}>منتجات الهدية (يختار الخادم منتجًا متوفرًا عند الفوز ويسجّله)</label>
+                            <ul className="text-xs font-bold text-ink-700">{p.options.map((o) => {
+                              const left = data.pool[`${p.id}@${o.productId}`];
+                              return <li key={o.productId} dir="auto">{o.label || o.productId} — {o.quantity} قطعة{left !== undefined && left !== null ? ` (المتبقي ${left})` : ''} <span dir="ltr" className="text-ink-400">{o.productId}</span></li>;
+                            })}</ul>
+                          </div>
+                        ) : null}
+                        {p.type === 'gift' && !p.options?.length && <div><label className={lbl}>منتج الهدية (اختياري — للمخزون)</label><input className={field} value={p.productId || ''} onChange={(e) => setSlot(i, { productId: e.target.value.trim() || null })} dir="ltr" placeholder="product id" /></div>}
                       </>
                     )}
                     <div><label className={lbl}>رمز (إيموجي)</label><input className={field} value={p.icon || ''} maxLength={8} onChange={(e) => setSlot(i, { icon: e.target.value })} /></div>

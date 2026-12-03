@@ -7,14 +7,12 @@ import { prizeEffect, prizeText, meetsMin as siteMeetsMin, minPhrase } from '../
 import { checkCampaign, campaignOpen, displaySlots, drawPrize, slotDrawable, meetsMin, budgetState, affordable, costMils, bucketOf } from '../../workers/order-worker/src/wheel.js';
 
 const draft = decCampaign();
-/** the draft once the owner confirmed the watch / toy costs (EXAMPLE figures, never defaults) and switched them on */
-const filled = (over = {}) => storableDraft({
-  ...draft,
-  prizes: draft.prizes.map((p) => (p.id === 'watch-1' ? { ...p, unitCostJod: 4, costConfirmed: true, active: true } : p.id === 'toy-1' ? { ...p, unitCostJod: 3, costConfirmed: true, active: true } : p)),
-  ...over,
-});
+/** the owner's template as saved: watch / toy ON, 7 JOD a piece CONFIRMED (owner 2026-12-03) */
+const filled = (over = {}) => storableDraft({ ...draft, ...over });
+/** the same template with the in-kind costs NOT confirmed (the rule that still protects any in-kind gift) */
+const pending = storableDraft({ ...draft, prizes: draft.prizes.map((p) => (p.budget === 'inkind' ? { ...p, unitCostJod: undefined, costConfirmed: false, active: false } : p)) });
 
-test('9 segments in the owner\'s order, three «حظ أوفر», nothing active by itself; slot 8 = gift sold 5, cost 3', () => {
+test('9 segments in the owner\'s order, three «حظ أوفر», nothing active by itself; slot 8 = gift sold 5, cost 3; watch / toy ON at 7 JOD a piece (2 each, 28 max, own record)', () => {
   assert.deepEqual(draft.prizes.map((p) => p.id), ['ship-1', 'disc-1', 'none-1', 'none-2', 'gift-2', 'watch-1', 'toy-1', 'big-5', 'none-3']);
   assert.deepEqual(draft.prizes.map((p) => p.type), ['free_delivery', 'discount', 'none', 'none', 'gift', 'gift', 'gift', 'gift', 'none']);
   assert.equal(draft.prizes.filter((p) => p.type === 'none').length, 3);
@@ -23,10 +21,20 @@ test('9 segments in the owner\'s order, three «حظ أوفر», nothing active 
   assert.deepEqual([big.type, big.valueJod, big.unitCostJod, big.budget ?? 'cash', big.minOrderJod, big.active, !!big.typePending], ['gift', 5, 3, 'cash', 25, true, false]);
   for (const id of ['watch-1', 'toy-1']) {
     const p = draft.prizes.find((x) => x.id === id);
-    assert.equal(p.active, false, id + ' off until its cost is confirmed');
-    assert.equal(p.costConfirmed, false);
-    assert.ok(!(p.unitCostJod > 0), id + ': no assumed cost');
+    assert.deepEqual([p.active, p.costConfirmed, p.unitCostJod, p.quantity, p.budget, p.minOrderJod], [true, true, 7, 2, 'inkind', 25], id);
   }
+  // ONE watch segment, two products: one SKMEI + one SANDA (never more than 2 watches); the toy: no catalogue product
+  assert.deepEqual(draft.prizes.find((x) => x.id === 'watch-1').options.map((o) => [o.productId, o.quantity, o.label]), [['p-1776624757568-351', 1, 'ساعة SKMEI'], ['p-1776627086803-751', 1, 'ساعة SANDA']]);
+  assert.equal(draft.prizes.find((x) => x.id === 'toy-1').productId ?? null, null);
+  assert.deepEqual(worstCase(draft), { cashJod: 13, inkindJod: 28 }, 'cash 13 of 15 · in-kind 2 x 7 + 2 x 7 = 28');
+  const chk = checkCampaign(storableDraft(draft));
+  assert.deepEqual(chk.errors, []);
+  assert.ok(chk.campaign.prizes.filter((p) => p.budget === 'inkind').every((p) => p.active && costMils(p) === 7000 && bucketOf(p) === 'inkind'));
+  // a watch quantity that does not match its two products is refused (never more pieces than set aside)
+  const bad = storableDraft({ ...draft, prizes: draft.prizes.map((p) => (p.id === 'watch-1' ? { ...p, quantity: 3 } : p)) });
+  assert.ok(checkCampaign(bad).errors.some((e) => e.includes('مجموع قطع المنتجات')));
+  const dup = storableDraft({ ...draft, prizes: draft.prizes.map((p) => (p.id === 'watch-1' ? { ...p, options: [p.options[0], p.options[0]] } : p)) });
+  assert.ok(checkCampaign(dup).errors.length > 0, 'the same product twice is refused');
 });
 
 test('dates = the Meta ad period: 4 Dec 2026 02:44 -> 10 Dec 2026 02:44, Jordan time (UTC+3)', () => {
@@ -39,8 +47,8 @@ test('dates = the Meta ad period: 4 Dec 2026 02:44 -> 10 Dec 2026 02:44, Jordan 
   assert.equal(campaignOpen(c, Date.parse('2026-12-09T23:44:00Z')).code, 'CAMPAIGN_ENDED', '10 Dec 02:44 Amman');
 });
 
-test('watch / toy costs unconfirmed do NOT block the campaign: saved, but they are OFF (never drawn, shown grey «غير متاحة حاليًا» at 0%, nothing at 0)', () => {
-  const raw = checkCampaign(storableDraft(draft));
+test('(rule kept) watch / toy costs unconfirmed do NOT block the campaign: saved, but they are OFF (never drawn, shown grey «غير متاحة حاليًا» at 0%, nothing at 0)', () => {
+  const raw = checkCampaign(pending);
   assert.deepEqual(raw.errors, [], 'the rest of the campaign can be saved');
   assert.equal(raw.warnings.filter((w) => w.includes('متوقفة حتى إدخال تكلفتها الفعلية')).length, 2, raw.warnings.join(' | '));
   const c = { ...raw.campaign, active: true };
@@ -51,7 +59,7 @@ test('watch / toy costs unconfirmed do NOT block the campaign: saved, but they a
   for (const id of ['watch-1', 'toy-1']) { const x = shown.find((s) => s.id === id); assert.deepEqual([x.state, x.chance], ['unavailable', 0], id); }
   assert.deepEqual(shown.filter((s) => s.type !== 'none' && s.state === 'open').map((s) => s.id).sort(), ['big-5', 'disc-1', 'gift-2', 'ship-1']);
   // even if someone ticks "active" without a confirmed cost (> 0), the Worker keeps it off
-  const forced = checkCampaign(storableDraft({ ...draft, prizes: draft.prizes.map((p) => (p.id === 'watch-1' ? { ...p, active: true, unitCostJod: 4 } : p.id === 'toy-1' ? { ...p, active: true, costConfirmed: true } : p)) })).campaign;
+  const forced = checkCampaign({ ...pending, prizes: pending.prizes.map((p) => (p.id === 'watch-1' ? { ...p, active: true, unitCostJod: 4 } : p.id === 'toy-1' ? { ...p, active: true, costConfirmed: true } : p)) }).campaign;
   assert.equal(forced.prizes.find((p) => p.id === 'watch-1').active, false, 'cost entered but not confirmed');
   assert.equal(forced.prizes.find((p) => p.id === 'toy-1').active, false, 'confirmed but cost 0');
   // cost entered + confirmed + switched on -> drawable, recorded at that cost in its own ledger
@@ -84,7 +92,7 @@ test('budget: cash cap 15 JOD available from the start, never more; cash quantit
   assert.equal(budgetState(c, { exists: false }).availableMils, 15_000);
   const later = { exists: true, fields: { deliveredOrders: { integerValue: '9999' }, heldMils: { integerValue: '0' }, spentMils: { integerValue: '0' } } };
   assert.equal(budgetState(c, later).allowanceMils, 15_000, 'no growth with orders, no renewal');
-  assert.deepEqual(worstCase(filled()), { cashJod: 13, inkindJod: 14 });
+  assert.deepEqual(worstCase(filled()), { cashJod: 13, inkindJod: 28 });
   assert.equal(c.prizes.find((p) => p.id === 'watch-1').budget, 'inkind');
   assert.equal(c.prizes.find((p) => p.id === 'big-5').budget, 'cash');
   // with the cash all used, only the in-kind gifts can still be won
@@ -118,8 +126,8 @@ const near = (a, b, eps = 0.0005) => Math.abs(a - b) <= eps;
 
 test('15% to win, FIXED on the server over the prizes switched ON: watch / toy off -> the other four share 15%; on -> option B exactly; every tier', () => {
   const at = Date.parse('2026-12-05T10:00:00Z');
-  // as saved now (watch / toy cost not confirmed -> off)
-  const off = checkCampaign({ ...storableDraft(draft), active: true }).campaign;
+  // (rule kept) watch / toy cost not confirmed -> off
+  const off = checkCampaign({ ...pending, active: true }).campaign;
   assert.equal(off.winPerMille, 150);
   const pool = new Map(off.prizes.filter((p) => p.type !== 'none').map((p) => [p.id, p.quantity]));
   for (const tier of ['new', 'returning', 'loyal']) {
@@ -139,7 +147,7 @@ test('15% to win, FIXED on the server over the prizes switched ON: watch / toy o
   assert.ok(near(d1.win, 0.15), String(d1.win));
   assert.deepEqual(Object.fromEntries(Object.entries(d1.share).filter(([k]) => !k.startsWith('none')).map(([k, v]) => [k, Math.round(v * 1000) / 10])), { 'ship-1': 2.5, 'disc-1': 6, 'gift-2': 4, 'watch-1': 1, 'toy-1': 1, 'big-5': 0.5 });
   // the dashboard shows what the server draws (same rule, same numbers)
-  const dash = slotShares(storableDraft(draft), 'new');
+  const dash = slotShares(pending, 'new');
   for (const id of ['disc-1', 'ship-1', 'gift-2', 'big-5']) assert.ok(near(dash[id], d0.share[id], 0.001), 'dashboard ' + id);
   assert.equal(dash['watch-1'], 0);
   // a SOLD-OUT prize keeps counting (owner's choice): the real chance only goes DOWN, the rare prizes stay rare
@@ -153,6 +161,12 @@ test('15% to win, FIXED on the server over the prizes switched ON: watch / toy o
   assert.ok(!('disc-1' in d2.share));
   // the fixed chance cannot be mixed with the legacy «no prize» weight; out of range refused
   assert.ok(checkCampaign({ ...storableDraft(draft), noPrizeWeight: 5 }).errors.length > 0);
+  // the owner's template as saved (watch / toy ON): 15% exactly, every tier; the dashboard shows the same
+  const tpl = checkCampaign({ ...storableDraft(draft), active: true }).campaign;
+  const tp = new Map(tpl.prizes.filter((p) => p.type !== 'none').map((p) => [p.id, p.quantity]));
+  for (const tier of ['new', 'returning', 'loyal']) assert.ok(near(exactDraw(tpl, tp, at, tier).win, 0.15), tier);
+  const dashOn = slotShares(storableDraft(draft), 'new');
+  assert.ok(near(dashOn['watch-1'], 0.01, 0.001) && near(dashOn['toy-1'], 0.01, 0.001), JSON.stringify(dashOn));
   assert.ok(checkCampaign({ ...storableDraft(draft), winPerMille: 1000 }).errors.length > 0);
 });
 
@@ -191,7 +205,7 @@ test('checkout: «أكثر من 5» — exactly 5.00 is below (nothing missing i
 
 test('9 segments always, in their place: grey ones are NEVER drawn (exact, every rand), the pointer can only land on an open one; nothing left -> 0% for every prize, no 15% shown', () => {
   const at = Date.parse('2026-12-05T10:00:00Z');
-  const c = checkCampaign({ ...storableDraft(draft), active: true }).campaign;
+  const c = checkCampaign({ ...pending, active: true }).campaign;
   const pool = new Map(c.prizes.filter((p) => p.type !== 'none').map((p) => [p.id, p.quantity]));
   pool.set('gift-2', 0);
   const shown = displaySlots(c, pool, at, 'new');

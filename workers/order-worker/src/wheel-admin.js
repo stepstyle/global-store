@@ -11,7 +11,7 @@
 //                                The previous version is kept in wheelCampaignHistory (nothing is lost).
 //   GET  /admin/wheel/spins      the latest results: prize, status, order number, account (uid + e-mail)
 import { encodeFields, decodeFields, isConflict } from './firestore.js';
-import { checkCampaign, validCampaign, budgetPath, budgetState } from './wheel.js';
+import { checkCampaign, validCampaign, budgetPath, budgetState, optionPoolPath } from './wheel.js';
 import { log } from './http.js';
 
 const iso = (v) => (v instanceof Date ? v.toISOString() : v ?? null);
@@ -37,7 +37,7 @@ function storable(c, actorUid) {
       weight: p.weight, weights: p.weights, costConfirmed: p.costConfirmed === true, active: p.active, startsAt: p.startsAt === null ? null : new Date(p.startsAt), endsAt: p.endsAt === null ? null : new Date(p.endsAt),
       ...(p.type === 'none' ? {} : {
         quantity: p.quantity, unitCostJod: p.unitCostJod, valueJod: p.valueJod, minOrderJod: p.minOrderJod, appliesTo: p.appliesTo,
-        productId: p.productId, variantId: p.variantId, validDays: p.validDays, budget: p.budget,
+        productId: p.productId, variantId: p.variantId, validDays: p.validDays, budget: p.budget, ...(p.options ? { options: p.options } : {}),
       }),
     })),
     updatedBy: actorUid, updatedAt: new Date(),
@@ -52,6 +52,10 @@ export async function adminWheelGet(fs, cfg) {
   const pooled = (check.campaign?.prizes || (Array.isArray(raw?.prizes) ? raw.prizes : [])).filter((p) => p && p.type !== 'none' && typeof p.id === 'string');
   const poolDocs = pooled.length ? await fs.batchGet(pooled.map((p) => `wheelPool/${cid}_${p.id}`)) : [];
   const pool = Object.fromEntries(pooled.map((p, i) => [p.id, poolDocs[i].exists ? Number(decodeFields(poolDocs[i].fields).remaining) || 0 : null]));
+  // a gift with options: the pieces left of each product (key prizeId@productId)
+  const opts = pooled.flatMap((p) => (Array.isArray(p.options) ? p.options : []).map((o) => [`${p.id}@${o.productId}`, optionPoolPath(cid, p.id, o.productId)]));
+  const optDocs = opts.length ? await fs.batchGet(opts.map((x) => x[1])) : [];
+  opts.forEach(([k], i) => { pool[k] = optDocs[i].exists ? Number(decodeFields(optDocs[i].fields).remaining) || 0 : null; });
   // the campaign's money: what it may spend now (12 JOD / 100 delivered orders + opening, capped), held, spent, left
   const b = budgetState(check.campaign, await fs.get(budgetPath(cid)));
   const jod = (m) => Math.round(m) / 1000;
@@ -98,6 +102,17 @@ export async function adminWheelSave(fs, cfg, body, actorUid) {
       const rem = Math.max(0, Number(decodeFields(d.fields).remaining) || 0);
       const nextRem = oldQty === undefined ? p.quantity : Math.max(0, rem + (p.quantity - oldQty));
       if (nextRem !== rem) writes.push({ update: { name: fs.name(`wheelPool/${cid}_${p.id}`), fields: encodeFields({ remaining: nextRem }) }, updateMask: { fieldPaths: ['remaining'] }, currentDocument: { updateTime: d.updateTime } });
+    });
+    // a gift with options: each product's own counter, kept in step the same way (pieces already given stay given)
+    const opts = pooled.flatMap((p) => (p.options || []).map((o) => ({ p, o, path: optionPoolPath(cid, p.id, o.productId) })));
+    const optDocs = opts.length ? await fs.batchGet(opts.map((x) => x.path)) : [];
+    opts.forEach(({ p, o, path }, i) => {
+      const d = optDocs[i];
+      const oldQty = prevCampaign?.prizes.find((x) => x.id === p.id)?.options?.find((x) => x.productId === o.productId)?.quantity;
+      if (!d.exists) { writes.push({ update: { name: fs.name(path), fields: encodeFields({ remaining: o.quantity }) }, currentDocument: { exists: false } }); return; }
+      const rem = Math.max(0, Number(decodeFields(d.fields).remaining) || 0);
+      const nextRem = oldQty === undefined ? o.quantity : Math.max(0, rem + (o.quantity - oldQty));
+      if (nextRem !== rem) writes.push({ update: { name: fs.name(path), fields: encodeFields({ remaining: nextRem }) }, updateMask: { fieldPaths: ['remaining'] }, currentDocument: { updateTime: d.updateTime } });
     });
     const r = await fs.commit(writes);
     if (r.ok) {

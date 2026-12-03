@@ -10,11 +10,21 @@ export const TIER_SHORT_AR: Record<Tier, string> = { new: 'جديد', returning:
 /** the weight of a slot for a tier (a missing tier weight = the slot's 'weight', like the Worker) */
 export const tierW = (p: Pick<AdminSlot, 'weight' | 'weights'>, t: Tier) => (p.weights && Number.isInteger(p.weights[t]) ? (p.weights[t] as number) : p.weight);
 
+/** one product of a gift with options */
+export type GiftOption = { productId: string; variantId?: string | null; quantity: number; label?: string };
+/** the December watch (owner 2026-12-03): ONE segment, two products — one SKMEI + one SANDA, 7 JOD each */
+export const DEC_WATCH_OPTIONS: GiftOption[] = [
+  { productId: 'p-1776624757568-351', quantity: 1, label: 'ساعة SKMEI' },
+  { productId: 'p-1776627086803-751', quantity: 1, label: 'ساعة SANDA' },
+];
 export type AdminSlot = {
   id: string; type: 'gift' | 'discount' | 'free_delivery' | 'none'; label: string; description?: string; icon?: string; color?: string | null; imageUrl?: string;
   weight: number; weights?: Partial<Record<Tier, number>>; costConfirmed?: boolean; active?: boolean; startsAt?: string | null; endsAt?: string | null;
   quantity?: number; unitCostJod?: number; valueJod?: number; minOrderJod?: number; appliesTo?: 'this_order' | 'next_order';
   productId?: string | null; variantId?: string | null; validDays?: number | null;
+  /** a gift that is ONE of several catalogue products, each with its own number of pieces (sum = quantity); the server
+   *  picks one with a piece left AND stock at the win, and records it (variantId empty = any colour in stock) */
+  options?: GiftOption[];
   /** 'cash' (default) = the campaign budget cap · 'inkind' = a physical gift outside the cap, own record (real cost) */
   budget?: 'cash' | 'inkind';
   /** dashboard only (never stored): the owner has not chosen this slot's type yet — saving is blocked until then */
@@ -260,8 +270,10 @@ export const DEC_PLAN: Array<{ slot: AdminSlot; ratio: number }> = [
   { slot: { id: 'none-1', type: 'none', label: 'حظ أوفر', weight: 0 }, ratio: 0 },
   { slot: { id: 'none-2', type: 'none', label: 'حظ أوفر', weight: 0 }, ratio: 0 },
   { slot: { id: 'gift-2', type: 'gift', label: 'هدية بقيمة دينارين', icon: '🎁', valueJod: 2, unitCostJod: 2, minOrderJod: 5, quantity: 2, weight: 0 }, ratio: 40 },
-  { slot: { id: 'watch-1', type: 'gift', label: 'هدية ساعة', icon: '⌚', valueJod: 0, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind' }, ratio: 10 },
-  { slot: { id: 'toy-1', type: 'gift', label: 'هدية لعبة', icon: '🧸', valueJod: 0, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind' }, ratio: 10 },
+  // in-kind (outside the 15 JOD, own record), cost CONFIRMED by the owner 2026-12-03: 7 JOD a piece, 2 pieces each (28 max)
+  { slot: { id: 'watch-1', type: 'gift', label: 'هدية ساعة', icon: '⌚', valueJod: 0, unitCostJod: 7, costConfirmed: true, minOrderJod: 25, quantity: 2, options: DEC_WATCH_OPTIONS, weight: 0, budget: 'inkind' }, ratio: 10 },
+  // the toy: no catalogue product (owner): its quantity (2) is the stock set aside
+  { slot: { id: 'toy-1', type: 'gift', label: 'هدية لعبة', icon: '🧸', valueJod: 0, unitCostJod: 7, costConfirmed: true, minOrderJod: 25, quantity: 2, weight: 0, budget: 'inkind' }, ratio: 10 },
   { slot: { id: 'big-5', type: 'gift', label: 'هدية بقيمة 5 دنانير', icon: '🎁', valueJod: 5, unitCostJod: 3, minOrderJod: 25, quantity: 1, weight: 0 }, ratio: 5 },
   { slot: { id: 'none-3', type: 'none', label: 'حظ أوفر', weight: 0 }, ratio: 0 },
 ];
@@ -272,9 +284,10 @@ export function decCampaign(): AdminCampaign {
   const prizes = DEC_PLAN.map(({ slot, ratio }): AdminSlot => {
     const w = { new: ratio, returning: ratio, loyal: ratio };
     if (slot.type === 'none') return { ...slot, weight: ratio, weights: w, active: true };
-    // in-kind gifts (watch / toy): cost not confirmed -> OFF until the owner enters + confirms it and switches them on
+    // in-kind gifts (watch / toy): ON only with a real cost (> 0) CONFIRMED by the owner (else OFF, never recorded at 0)
     const inkind = slot.budget === 'inkind';
-    return { ...slot, weight: ratio, weights: w, appliesTo: 'this_order', active: !slot.typePending && !inkind, costConfirmed: !inkind };
+    const costOk = !inkind || (Number(slot.unitCostJod) > 0 && slot.costConfirmed === true);
+    return { ...slot, ...(slot.options ? { options: slot.options.map((o) => ({ ...o })) } : {}), weight: ratio, weights: w, appliesTo: 'this_order', active: !slot.typePending && costOk, costConfirmed: costOk };
   });
   return withFixedChance({
     active: false, minOrderJod: 5, minOrderRule: 'gt', budgetJod: DEC_BUDGET_JOD, budgetStartJod: DEC_BUDGET_JOD, budgetPer100Jod: 0,

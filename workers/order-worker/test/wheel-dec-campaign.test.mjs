@@ -46,6 +46,13 @@ const PRODUCTS = {
 };
 // the December campaign as the dashboard template builds it (src/services/wheelAdmin.ts decCampaign) — owner's final
 // decision: slot 8 = a GIFT sold at 5 JOD, cost 3 JOD (from the 15); watch / toy costs here are EXAMPLE figures, confirmed
+// the two watches of the December watch segment (catalogue ids); SKMEI has colours (one sold out), SANDA none
+const SKMEI = 'p-1776624757568-351';
+const SANDA = 'p-1776627086803-751';
+const WATCHES = {
+  [SKMEI]: { name: 'ساعة SKMEI', price: 12, stock: 5, variants: [{ id: 'var-green', type: 'color', label: '', price: 12, stock: 0 }, { id: 'var-black', type: 'color', label: '', price: 12, stock: 3 }] },
+  [SANDA]: { name: 'ساعة SANDA', price: 10, stock: 1 },
+};
 const SLOTS = {
   ship: { id: 'ship-1', type: 'free_delivery', label: 'توصيل مجاني', valueJod: 3, unitCostJod: 3, minOrderJod: 5, quantity: 2, weight: 0 },
   disc: { id: 'disc-1', type: 'discount', label: 'خصم دينار', valueJod: 1, unitCostJod: 1, minOrderJod: 5, quantity: 2, weight: 0 },
@@ -385,34 +392,34 @@ test('DC13 an order with a prize still notifies Telegram once and reserves stock
   assert.equal(await productStock('p-501'), 19, 'deducted once, on delivery');
 });
 
-test('DC14 the dashboard template SAVED through the admin endpoint: 15% fixed on the server (watch / toy off -> the four share it), English terms public, nothing active before its date; watch switched on -> still 15%', async () => {
+test('DC14 the dashboard template SAVED through the admin endpoint: watch / toy ON (7 JOD a piece, own record), the watch counters created (1 SKMEI + 1 SANDA), 15% fixed on the server over the six prizes, English terms public, 9 segments, nothing active before its date', async () => {
+  await seedProducts(WATCHES);
   const draft = { ...storableDraft(decCampaign()), active: true, startsAt: '2026-01-01T00:00:00.000Z', endsAt: '2099-01-01T00:00:00.000Z' };
   const save = await callWorker(env(), { method: 'POST', path: '/admin/wheel/campaign', headers: await authH(OWNER), body: { campaign: draft, baseUpdateTime: null } });
   assert.equal(save.status, 200, save.text);
   const stored = await getDecoded(`wheelCampaigns/${CID}`);
   assert.equal(stored.winPerMille, 150);
   assert.equal(stored.termsEn, DEC_TERMS_EN);
-  assert.deepEqual(stored.prizes.filter((p) => p.id === 'watch-1' || p.id === 'toy-1').map((p) => p.active), [false, false], 'cost not confirmed: saved OFF');
+  assert.deepEqual(stored.prizes.filter((p) => p.id === 'watch-1' || p.id === 'toy-1').map((p) => [p.active, p.unitCostJod, p.budget, p.quantity, p.minOrderJod]), [[true, 7, 'inkind', 2, 25], [true, 7, 'inkind', 2, 25]]);
+  assert.deepEqual(stored.prizes.find((p) => p.id === 'watch-1').options.map((o) => [o.productId, o.quantity]), [[SKMEI, 1], [SANDA, 1]]);
+  // the counters: 2 watches = 1 SKMEI + 1 SANDA; 2 toys
+  assert.deepEqual([await remaining('watch-1'), await remaining(`watch-1@${SKMEI}`), await remaining(`watch-1@${SANDA}`), await remaining('toy-1')], [2, 1, 1, 2]);
+  const adm = await callWorker(env(), { path: '/admin/wheel', headers: await authH(OWNER) });
+  assert.equal(adm.body.pool[`watch-1@${SKMEI}`], 1, 'the dashboard shows each watch left');
   const p1 = await pub();
   assert.equal(p1.body.campaign, 'open');
   assert.equal(p1.body.termsEn, DEC_TERMS_EN);
   const win = (b) => b.slots.filter((x) => x.type !== 'none').reduce((t, x) => t + x.chance, 0);
   assert.ok(Math.abs(win(p1.body) - 0.15) < 0.002, String(win(p1.body)));
-  assert.deepEqual(p1.body.slots.filter((x) => x.type !== 'none' && x.state === 'open').map((x) => x.id).sort(), ['big-5', 'disc-1', 'gift-2', 'ship-1']);
+  assert.deepEqual(p1.body.slots.filter((x) => x.type !== 'none' && x.state === 'open').map((x) => x.id).sort(), ['big-5', 'disc-1', 'gift-2', 'ship-1', 'toy-1', 'watch-1']);
   assert.deepEqual(p1.body.slots.map((x) => x.id), ['ship-1', 'disc-1', 'none-1', 'none-2', 'gift-2', 'watch-1', 'toy-1', 'big-5', 'none-3'], 'the 9 segments in place');
-  assert.deepEqual(p1.body.slots.filter((x) => x.id === 'watch-1' || x.id === 'toy-1').map((x) => [x.state, x.chance]), [['unavailable', 0], ['unavailable', 0]]);
+  assert.deepEqual(p1.body.slots.filter((x) => x.id === 'watch-1' || x.id === 'toy-1').map((x) => [x.state, x.chance]), [['open', 0.01], ['open', 0.01]]);
   assert.equal(p1.body.slots.filter((x) => x.type === 'none').length, 3);
-  for (const x of p1.body.slots) assert.ok(!('unitCostJod' in x) && !('budget' in x), 'no store cost in the public answer');
-  // the owner confirms the watch cost (EXAMPLE figure) and switches it on: the server keeps 15%
-  const next = { ...draft, prizes: draft.prizes.map((p) => (p.id === 'watch-1' ? { ...p, unitCostJod: 4, costConfirmed: true, active: true } : p)) };
-  const save2 = await callWorker(env(), { method: 'POST', path: '/admin/wheel/campaign', headers: await authH(OWNER), body: { campaign: next, baseUpdateTime: stored.__raw.updateTime } });
-  assert.equal(save2.status, 200, save2.text);
-  const p2 = await pub();
-  assert.equal(p2.body.slots.find((x) => x.id === 'watch-1').state, 'open');
-  assert.ok(Math.abs(win(p2.body) - 0.15) < 0.002, String(win(p2.body)));
+  for (const x of p1.body.slots) assert.ok(!('unitCostJod' in x) && !('budget' in x) && !('options' in x), 'no store cost / internal product list in the public answer');
   // saved with its real dates (4 Dec 02:44 Amman): closed before, nothing to spin
   const real = await callWorker(env(), { method: 'POST', path: '/admin/wheel/campaign', headers: await authH(OWNER), body: { campaign: { ...storableDraft(decCampaign()), active: true }, baseUpdateTime: (await getDecoded(`wheelCampaigns/${CID}`)).__raw.updateTime } });
   assert.equal(real.status, 200, real.text);
+  assert.deepEqual([await remaining('watch-1'), await remaining(`watch-1@${SKMEI}`), await remaining(`watch-1@${SANDA}`)], [2, 1, 1], 'saving again never adds watches');
   const p3 = await pub();
   const before4 = Date.now() < Date.parse('2026-12-03T23:44:00Z');
   if (before4) { assert.equal(p3.body.campaign, 'CAMPAIGN_NOT_STARTED'); assert.equal(p3.body.slots.length, 0); }
@@ -442,4 +449,55 @@ test('DC15 «لفة ترحيبية واحدة خلال الحملة»: with spin
     assert.equal(st.chancesLeft, expectSpins, expectFlag ? 'default: +1 per delivered qualifying order' : 'December: still only the welcome spin');
     assert.equal(!!(await getDecoded(`wheelGrants/${o.id}`)), expectFlag, 'grant record only when the campaign gives per-order spins');
   }
+});
+
+test('DC16 ONE watch segment, two products (1 SKMEI + 1 SANDA, 7 JOD each): a win takes a piece of a product that still has one AND stock (a colour in stock), recorded on the prize and the order; never a third watch, never the same piece twice; a piece back (expiry) can be won again; no stock = never given', async () => {
+  await seedProducts(WATCHES);
+  await seed(nine('watch', { watch: { unitCostJod: 7, options: [{ productId: SKMEI, quantity: 1, label: 'ساعة SKMEI' }, { productId: SANDA, quantity: 1, label: 'ساعة SANDA' }] } }));
+  await putDoc(`wheelPool/${CID}_watch-1@${SKMEI}`, { remaining: 1 });
+  await putDoc(`wheelPool/${CID}_watch-1@${SANDA}`, { remaining: 1 });
+  const left = async () => [await remaining('watch-1'), await remaining(`watch-1@${SKMEI}`), await remaining(`watch-1@${SANDA}`)];
+  const ticket = async (t) => getDecoded(await guestPath(CID, t));
+  const t1 = newTicket(); const t2 = newTicket();
+  assert.equal((await gSpin(t1)).body.result.prizeId, 'watch-1');
+  assert.equal((await gSpin(t2)).body.result.prizeId, 'watch-1');
+  const g1 = await ticket(t1); const g2 = await ticket(t2);
+  assert.deepEqual([g1.giftOption, g2.giftOption].sort(), [SKMEI, SANDA].sort(), 'one of EACH watch, never the same piece twice');
+  for (const g of [g1, g2]) { assert.equal(g.productId, g.giftOption); assert.match(g.label, /^هدية ساعة — ساعة (SKMEI|SANDA)$/); }
+  const sk = g1.productId === SKMEI ? g1 : g2;
+  assert.equal(sk.variantId, 'var-black', 'the SKMEI colour that HAS stock (green has none)');
+  assert.equal((sk === g1 ? g2 : g1).variantId, null);
+  assert.deepEqual(await budget(), { held: 0, spent: 0, ikHeld: 14000, ikSpent: 0 }, '2 x 7 JOD in the in-kind record; the cash budget untouched');
+  assert.deepEqual(await left(), [0, 0, 0]);
+  // a third visitor: no watch left -> never a third one; the segment says «نفدت»
+  assert.notEqual((await gSpin(newTicket())).body.result?.prizeId, 'watch-1');
+  assert.equal((await pub()).body.slots.find((x) => x.id === 'watch-1').state, 'sold_out');
+  // the order: its gift line is the watch (and colour) WON, at 0, reserved like any line; the order records it
+  const tSk = sk === g1 ? t1 : t2; const tSa = sk === g1 ? t2 : t1;
+  const o = guestOrder('p-2501', { phone: '+962791110001' });
+  const po = await place(o, tSk);
+  assert.equal(po.status, 200, po.text);
+  const ord = await getDecoded(`orders/${o.id}`);
+  assert.deepEqual([ord.wheelGift.productId, ord.wheelGift.variantId], [SKMEI, 'var-black']);
+  assert.ok(ord.items.some((it) => it.productId === SKMEI && it.price === 0), 'free gift line of the watch won');
+  assert.equal((await getDecoded(`stockReservations/${SKMEI}`))?.variants?.['var-black'], 1, 'its colour reserved');
+  // the other prize never used: its hour ends -> its piece goes back to ITS watch, once (cron twice), cost released
+  await ageGuest(tSa);
+  await runCron(env());
+  await runCron(env());
+  assert.deepEqual(await left(), [1, 0, 1]);
+  assert.equal((await budget()).ikHeld, 7000);
+  // won again: it can only be the SANDA (the SKMEI piece is given)
+  const t4 = newTicket();
+  assert.equal((await gSpin(t4)).body.result.prizeId, 'watch-1');
+  assert.equal((await ticket(t4)).giftOption, SANDA);
+  assert.deepEqual(await left(), [0, 0, 0]);
+  // stock decides too: back again, but the SANDA product has NO stock -> «نفدت», never given
+  await ageGuest(t4);
+  await runCron(env());
+  assert.deepEqual(await left(), [1, 0, 1]);
+  await seedProducts({ ...WATCHES, [SANDA]: { ...WATCHES[SANDA], stock: 0 } });
+  assert.equal((await pub()).body.slots.find((x) => x.id === 'watch-1').state, 'sold_out', 'a piece left but no stock: «نفدت»');
+  assert.notEqual((await gSpin(newTicket())).body.result?.prizeId, 'watch-1');
+  assert.deepEqual(await left(), [1, 0, 1], 'nothing taken');
 });

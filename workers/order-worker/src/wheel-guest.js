@@ -26,7 +26,7 @@
 
 import { encodeFields, decodeFields, isConflict } from './firestore.js';
 import { log } from './http.js';
-import { budgetPath, budgetState, affordable, budgetHold, budgetRelease, costMils, bucketOf, withGiftStock } from './wheel.js';
+import { budgetPath, budgetState, affordable, budgetHold, prizeRelease, costMils, bucketOf, giftAvailability, pickPiece, optionTake } from './wheel.js';
 import { NO_PRIZE, SPIN_ATTEMPTS, campaignOpen, drawPrize, entitlement, prizeHoldMs, secureRand, validCampaign, isSecondOrderPrize, secondOrderState, secondOrderTerms, secondOrderFields, secondOrderWindowMs, phoneKey } from './wheel.js';
 
 const DAY_MS = 86_400_000;
@@ -87,17 +87,20 @@ export async function guestSpin(fs, cfg, ticket, ip, { now = () => Date.now(), r
     // no account = no trusted order history: ALWAYS the chances of a NEW customer (owner's rule). The result is fixed
     // here; signing in later links it as it is — never re-drawn with the account's tier.
     // ...and only prizes the campaign BUDGET can pay now (a guest's won prize holds its cost until it is claimed / ends)
-    const drawnId = drawPrize(campaign, await withGiftStock(fs, campaign, affordable(campaign, remaining, budgetState(campaign, budgetDoc))), rand, at, 'new');
+    const { pool: drawPool, choices } = await giftAvailability(fs, campaign, affordable(campaign, remaining, budgetState(campaign, budgetDoc)), cid);
+    const drawnId = drawPrize(campaign, drawPool, rand, at, 'new');
     const slot = campaign.prizes.find((p) => p.id === drawnId) || null;
     const prize = slot && slot.type !== 'none' ? slot : null;
+    // a gift with options: the product given is picked NOW (a piece left + stock) and recorded on the ticket
+    const piece = pickPiece(prize, choices, rand);
     // second-order prize (owner's exception): no 60-minute use window — its 5 days start at the account's first
     // delivery (after the claim). Unclaimed, the ticket keeps it at most that long (anonymous holds stay bounded).
     const second = isSecondOrderPrize(prize);
     const expiresAt = prize && !second ? at + prizeHoldMs(cfg) : null;
     const holdUntil = prize ? (second ? at + secondOrderWindowMs(cfg) : expiresAt) : null;
     const g = {
-      campaignId: cid, prizeId: slot ? slot.id : NO_PRIZE, label: slot ? slot.label : 'حظ أوفر',
-      productId: prize?.productId ?? null, variantId: prize?.variantId ?? null,
+      campaignId: cid, prizeId: slot ? slot.id : NO_PRIZE, label: prize ? piece.label : slot ? slot.label : 'حظ أوفر',
+      productId: piece.productId, variantId: piece.variantId, ...(piece.giftOption ? { giftOption: piece.giftOption } : {}),
       // the prize terms, FIXED now: the claim copies them as they are (an admin edit never changes a won prize)
       prizeType: prize ? prize.type : 'none', tier: 'new', ...(prize ? { costMils: costMils(prize), costBucket: bucketOf(prize) } : {}),
       ...(prize ? { valueJod: prize.valueJod, minOrderJod: prize.minOrderJod, minOrderRule: campaign.minOrderRule || 'gte', appliesTo: prize.appliesTo, description: prize.description } : {}),
@@ -116,6 +119,7 @@ export async function guestSpin(fs, cfg, ticket, ip, { now = () => Date.now(), r
     if (prize) {
       const i = pooled.indexOf(prize);
       writes.push({ update: { name: fs.name(poolPaths[i]), fields: encodeFields({ remaining: remaining.get(prize.id) - 1 }) }, updateMask: { fieldPaths: ['remaining'] }, currentDocument: { updateTime: poolDocs[i].updateTime } });
+      if (piece.take) writes.push(optionTake(fs, cid, prize.id, piece.take));
       if (costMils(prize) > 0) writes.push(budgetHold(fs, cid, budgetDoc, costMils(prize), bucketOf(prize)));
     }
     const r = await fs.commit(writes);
@@ -153,7 +157,7 @@ export async function guestState(fs, cfg, ticket) {
 
 const spinId = (cid, uid, n) => `${cid}_${uid}_${n}`;
 /** a ticket's held unit AND its held cost go back together (one commit) */
-const poolBacks = (fs, g) => [poolBack(fs, g), ...budgetRelease(fs, g)];
+const poolBacks = (fs, g) => [poolBack(fs, g), ...prizeRelease(fs, g)];
 const poolBack = (fs, g) => ({ update: { name: fs.name(`wheelPool/${g.campaignId}_${g.prizeId}`), fields: {} }, updateMask: { fieldPaths: [] }, updateTransforms: [{ fieldPath: 'remaining', increment: { integerValue: '1' } }], currentDocument: { exists: true } });
 
 /**
@@ -243,7 +247,7 @@ export async function claimGuest(fs, cfg, uid, ticket, { now = () => Date.now(),
     }
     const issued = held;
     const spin = {
-      campaignId: cid, uid, n: 1, prizeId: g.prizeId, label: g.label, productId: g.productId ?? null, variantId: g.variantId ?? null,
+      campaignId: cid, uid, n: 1, prizeId: g.prizeId, label: g.label, productId: g.productId ?? null, variantId: g.variantId ?? null, ...(g.giftOption ? { giftOption: g.giftOption } : {}),
       prizeType: g.prizeType || 'none',
       ...(issued ? { valueJod: g.valueJod, minOrderJod: g.minOrderJod, minOrderRule: g.minOrderRule === 'gt' ? 'gt' : 'gte', appliesTo: g.appliesTo, description: g.description || '' } : {}),
       ...(email ? { email: String(email).slice(0, 200) } : {}),

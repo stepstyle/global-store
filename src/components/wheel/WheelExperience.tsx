@@ -347,7 +347,9 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
           )}
 
           {/* honesty: the segments are drawn the SAME size; the chances are not — say so and show them */}
-          <p className="mt-4 text-center text-[11px] font-bold leading-relaxed text-ink-600" data-testid="wheel-odds-note">{L('حجم الخانات متساوٍ ولا يمثّل فرصة الفوز؛ معظم اللفات «حظ أوفر»، والخانات الرمادية المقفلة لا يمكن ربحها الآن. الفرص الفعلية في «فرص الفوز» أدناه.', 'Segments are drawn the same size; that is not the chance of winning — most spins are "better luck", and grey 🔒 segments cannot be won now. The real chances are under "Chances" below.')}</p>
+          <p className="mt-4 text-center text-[11px] font-bold leading-relaxed text-ink-600" data-testid="wheel-odds-note">{slots.some((s) => !slotOpen(s))
+            ? L('حجم الخانات متساوٍ ولا يمثّل فرصة الفوز؛ معظم اللفات «حظ أوفر»، والخانات الرمادية المقفلة لا يمكن ربحها الآن. الفرص الفعلية في «فرص الفوز» أدناه.', 'Segments are drawn the same size; that is not the chance of winning — most spins are "better luck", and grey 🔒 segments cannot be won now. The real chances are under "Chances" below.')
+            : L('حجم الخانات متساوٍ ولا يمثّل فرصة الفوز؛ معظم اللفات «حظ أوفر». الفرص الفعلية في «فرص الفوز» أدناه.', 'Segments are drawn the same size; that is not the chance of winning — most spins are "better luck". The real chances are under "Chances" below.')}</p>
           {slots.some((s) => s.chance !== null) && (
             <details className="mt-3 text-xs text-ink-700" data-testid="wheel-odds">
               <summary className="cursor-pointer font-black">{L('فرص الفوز', 'Chances')}</summary>

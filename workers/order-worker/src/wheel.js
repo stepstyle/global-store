@@ -199,6 +199,8 @@ export async function accountTier(fs, uid) {
 export const MAX_SLOTS = 24;
 /** a gift without a catalogue product (the store picks it at packing): its order line carries this product id */
 export const GENERIC_GIFT_PRODUCT = 'wheel-gift';
+/** a gift that is ONE of several catalogue products: at most this many products */
+export const MAX_GIFT_OPTIONS = 10;
 // threshold the owner set for the "big" prizes (watch, 4 / 5 JOD discounts) — used only for WARNINGS, never applied
 export const BIG_PRIZE_SUGGESTED_MIN_JOD = 15;
 
@@ -315,6 +317,24 @@ export function checkCampaign(raw) {
     const productId = type === 'gift' && p.productId ? String(p.productId) : null;
     if (productId !== null && (!/^[A-Za-z0-9_-]{1,120}$/.test(productId) || productId === GENERIC_GIFT_PRODUCT)) { fail(`${at}: معرّف المنتج غير صالح`); continue; }
     const variantId = productId && p.variantId ? String(p.variantId).slice(0, 120) : null;
+    // a gift that is ONE of several catalogue products (owner 2026-12-03: the watch = 1 SKMEI + 1 SANDA), each with its
+    // own number of pieces (its own counter, wheelPool/{cid}_{prizeId}@{productId}); at the win the server picks one that
+    // still has a piece AND stock to give, records it on the result (product, colour, name) and the order reserves it
+    let options = null;
+    if (p.options !== undefined && p.options !== null) {
+      if (type !== 'gift' || productId !== null) { fail(`${at}: خيارات المنتجات متاحة لهدية دون منتج واحد محدد`); continue; }
+      if (!Array.isArray(p.options) || p.options.length < 1 || p.options.length > MAX_GIFT_OPTIONS) { fail(`${at}: خيارات المنتجات بين 1 و${MAX_GIFT_OPTIONS}`); continue; }
+      options = [];
+      for (const o of p.options) {
+        const pid = o && typeof o.productId === 'string' ? o.productId : '';
+        const q = int(o?.quantity);
+        if (!/^[A-Za-z0-9_-]{1,120}$/.test(pid) || pid === GENERIC_GIFT_PRODUCT || options.some((x) => x.productId === pid) || q === null) { options = null; break; }
+        options.push({ productId: pid, variantId: o.variantId ? String(o.variantId).slice(0, 120) : null, quantity: q, label: typeof o.label === 'string' ? o.label.trim().slice(0, 60) : '' });
+      }
+      if (!options) { fail(`${at}: خيارات المنتجات غير صالحة (معرّف المنتج، دون تكرار، الكمية عدد صحيح ≥ 0)`); continue; }
+      const sum = options.reduce((s, o) => s + o.quantity, 0);
+      if (sum !== quantity) { fail(`${at}: الكمية (${quantity}) يجب أن تساوي مجموع قطع المنتجات (${sum})`); continue; }
+    }
     // cost to the store of ONE unit (budget): a discount / waived delivery costs its value; a gift its declared cost
     const unitCostJod = p.unitCostJod === undefined || p.unitCostJod === null ? (type === 'gift' ? valueJod : valueJod) : num(p.unitCostJod);
     if (unitCostJod === null || unitCostJod < 0) { fail(`${at}: تكلفة الوحدة مطلوبة (للهدية: تكلفتها على المكتبة)`); continue; }
@@ -337,7 +357,7 @@ export function checkCampaign(raw) {
     }
     if (budget === 'inkind') worstCaseInkind += quantity * unitCostJod;
     else worstCaseCost += quantity * unitCostJod;
-    prizes.push({ ...display, quantity, unitCostJod, valueJod: valueJod ?? 0, minOrderJod: pMin, appliesTo, productId, variantId, validDays, budget });
+    prizes.push({ ...display, quantity, unitCostJod, valueJod: valueJod ?? 0, minOrderJod: pMin, appliesTo, productId, variantId, validDays, budget, ...(options ? { options } : {}) });
     // ---- warnings (never block) ----
     const value = type === 'gift' ? (valueJod ?? unitCostJod) : valueJod;
     if (value >= 4 && pMin < BIG_PRIZE_SUGGESTED_MIN_JOD) warnings.push(`${at} «${label}»: قيمتها ${value} د.أ وحدّها الأدنى ${pMin} د.أ فقط — قد تسبب خسارة؛ يُقترح ${BIG_PRIZE_SUGGESTED_MIN_JOD} د.أ`);
@@ -503,20 +523,70 @@ async function readCampaign(fs, cfg) {
  * line and is still refused WHEEL_PRIZE_UNAVAILABLE if the last piece went meanwhile. Gifts without a product: their
  * quantity (pool) is the stock the owner set aside. Returns the pool with those prizes at 0.
  */
-export async function withGiftStock(fs, campaign, pool) {
-  const gifts = (campaign?.prizes || []).filter((p) => p.type === 'gift' && p.productId && (pool.get(p.id) ?? 0) > 0);
-  if (!gifts.length) return pool;
-  const pids = [...new Set(gifts.map((p) => p.productId))];
-  const docs = await fs.batchGet([...pids.map((pid) => `products/${pid}`), ...pids.map((pid) => `stockReservations/${pid}`)]);
+export async function withGiftStock(fs, campaign, pool, cid = null) {
+  return (await giftAvailability(fs, campaign, pool, cid)).pool;
+}
+
+/** the counter of one product of a gift with options (pieces of THAT product still to give) */
+export const optionPoolPath = (cid, prizeId, productId) => `wheelPool/${cid}_${prizeId}@${productId}`;
+const variantIdOf = (v) => { const f = v?.mapValue?.fields?.id; return f && 'stringValue' in f ? f.stringValue : null; };
+/** the piece an option can give now: its fixed colour, or (a product with colours) the first colour with stock left;
+ *  undefined = nothing to give (product gone, untracked, sold out / all reserved) */
+function optionPiece(o, productDoc, resDoc) {
+  const left = (vid) => { const r = resolveLine({ productId: o.productId, variantId: vid }, productDoc); return r.warning ? 0 : r.stock - reservedOf(resDoc, vid); };
+  if (o.variantId) return left(o.variantId) >= 1 ? o.variantId : undefined;
+  const vs = productDoc?.exists ? productDoc.fields?.variants?.arrayValue?.values : null;
+  if (Array.isArray(vs) && vs.length) { for (const v of vs) { const vid = variantIdOf(v); if (vid && left(vid) >= 1) return vid; } return undefined; }
+  return left(null) >= 1 ? null : undefined;
+}
+
+/**
+ * Product gifts that can be given NOW: single-product gifts (stock - open reservations >= 1) and gifts with options
+ * (`choices`: for each, the products that still have a piece in their own counter AND stock). A prize with nothing to
+ * give is set to 0 in the returned pool (never drawn, shown «نفدت»). Without `cid` a gift with options is never drawable.
+ */
+export async function giftAvailability(fs, campaign, pool, cid = null) {
   const out = new Map(pool);
-  for (const p of gifts) {
-    const i = pids.indexOf(p.productId);
-    const r = resolveLine({ productId: p.productId, variantId: p.variantId || null }, docs[i]);
-    const available = r.warning ? 0 : r.stock - reservedOf(docs[pids.length + i], p.variantId || null);
+  const choices = new Map();
+  const prizes = campaign?.prizes || [];
+  const single = prizes.filter((p) => p.type === 'gift' && p.productId && (pool.get(p.id) ?? 0) > 0);
+  const multi = prizes.filter((p) => p.type === 'gift' && Array.isArray(p.options) && (pool.get(p.id) ?? 0) > 0);
+  if (!single.length && !multi.length) return { pool: out, choices };
+  const pids = [...new Set([...single.map((p) => p.productId), ...multi.flatMap((p) => p.options.map((o) => o.productId))])];
+  const optPaths = cid ? multi.flatMap((p) => p.options.map((o) => optionPoolPath(cid, p.id, o.productId))) : [];
+  const docs = await fs.batchGet([...pids.map((pid) => `products/${pid}`), ...pids.map((pid) => `stockReservations/${pid}`), ...optPaths]);
+  const prod = (pid) => docs[pids.indexOf(pid)];
+  const res = (pid) => docs[pids.length + pids.indexOf(pid)];
+  for (const p of single) {
+    const r = resolveLine({ productId: p.productId, variantId: p.variantId || null }, prod(p.productId));
+    const available = r.warning ? 0 : r.stock - reservedOf(res(p.productId), p.variantId || null);
     if (!(available >= 1)) out.set(p.id, 0);
   }
-  return out;
+  let k = 2 * pids.length;
+  for (const p of multi) {
+    const list = [];
+    for (const o of p.options) {
+      const d = cid ? docs[k++] : null;
+      const left = d?.exists ? Number(decodeFields(d.fields).remaining) || 0 : 0;
+      if (left < 1) continue;
+      const vid = optionPiece(o, prod(o.productId), res(o.productId));
+      if (vid === undefined) continue;
+      list.push({ productId: o.productId, variantId: vid, label: o.label || '', left, doc: d });
+    }
+    if (list.length) choices.set(p.id, list); else out.set(p.id, 0);
+  }
+  return { pool: out, choices };
 }
+
+/** the drawn prize as it is GIVEN: a gift with options becomes one of its available products, picked now */
+export function pickPiece(prize, choices, rand) {
+  if (!prize || !Array.isArray(prize.options)) return { productId: prize?.productId ?? null, variantId: prize?.variantId ?? null, label: prize?.label ?? null, take: null };
+  const list = choices.get(prize.id) || [];
+  const c = list[list.length > 1 ? rand(list.length) : 0];
+  return { productId: c.productId, variantId: c.variantId, giftOption: c.productId, label: c.label ? `${prize.label} — ${c.label}` : prize.label, take: c };
+}
+/** one piece of that product taken, on the counter version read (two wins can never take the same piece) */
+export const optionTake = (fs, cid, prizeId, c) => ({ update: { name: fs.name(optionPoolPath(cid, prizeId, c.productId)), fields: encodeFields({ remaining: c.left - 1 }) }, updateMask: { fieldPaths: ['remaining'] }, currentDocument: { updateTime: c.doc.updateTime } });
 
 /** what can still be won: the pool, MINUS every prize the campaign's budget cannot pay now (budget-aware) and every
  * product gift without stock */
@@ -524,7 +594,7 @@ async function poolRemaining(fs, cid, campaign) {
   const prizes = (campaign?.prizes || []).filter((p) => p.type !== 'none');
   const docs = prizes.length ? await fs.batchGet([...prizes.map((p) => `wheelPool/${cid}_${p.id}`), budgetPath(cid)]) : [];
   const pool = new Map(prizes.map((p, i) => [p.id, docs[i].exists ? Number(decodeFields(docs[i].fields).remaining) || 0 : 0]));
-  return campaign ? withGiftStock(fs, campaign, affordable(campaign, pool, budgetState(campaign, docs[prizes.length]))) : pool;
+  return campaign ? withGiftStock(fs, campaign, affordable(campaign, pool, budgetState(campaign, docs[prizes.length])), cid) : pool;
 }
 
 // ------------------------------------------------------------------ campaign BUDGET (owner: 12 JOD per 100 delivered orders)
@@ -576,6 +646,11 @@ export const budgetMove = (fs, cid, fields) => ({
 });
 /** the release of a prize's held cost (its stored costMils; older results without it: nothing) */
 export const budgetRelease = (fs, sp) => (Number(sp?.costMils) > 0 ? [budgetMove(fs, sp.campaignId, { [heldField(bucketOf(sp))]: -Number(sp.costMils) })] : []);
+/** a won prize going BACK (expired / refused / cancelled): its held cost, and — a gift with options — the piece of the
+ *  product it was given (its own counter); the caller returns the prize's pool unit in the same commit */
+export const prizeRelease = (fs, sp) => [...budgetRelease(fs, sp), ...(sp?.giftOption && sp.prizeId && sp.prizeId !== NO_PRIZE
+  ? [{ update: { name: fs.name(optionPoolPath(sp.campaignId, sp.prizeId, sp.giftOption)), fields: {} }, updateMask: { fieldPaths: [] }, updateTransforms: [{ fieldPath: 'remaining', increment: { integerValue: '1' } }], currentDocument: { exists: true } }]
+  : [])];
 /**
  * What a DELIVERED order really cost for its prize (thousandths of a JOD), never more than the amount held:
  *   discount       the discount the order actually got (ledger.wheel.discountJod)
@@ -685,7 +760,7 @@ export async function spinWheel(fs, cfg, uid, { now = () => Date.now(), rand = s
     const remaining = new Map(pooled.map((p, i) => [p.id, poolDocs[i].exists ? Number(decodeFields(poolDocs[i].fields).remaining) || 0 : 0]));
     // the campaign budget decides too: a prize the budget cannot pay now is not drawn (like a sold-out prize)
     const budget = budgetState(campaign, budgetDoc);
-    const drawPool = await withGiftStock(fs, campaign, affordable(campaign, remaining, budget));
+    const { pool: drawPool, choices } = await giftAvailability(fs, campaign, affordable(campaign, remaining, budget), cid);
     const at = now();
     // a second-order prize this account can never use is not drawn (the wheel it is shown hides it too)
     // ...drawn with the weights of the account's tier (server-side count of delivered orders)
@@ -693,6 +768,8 @@ export async function spinWheel(fs, cfg, uid, { now = () => Date.now(), rand = s
     const slot = campaign.prizes.find((p) => p.id === drawnId) || null;
     // a "none" slot ("حظ أوفر") is a real segment of the wheel but wins nothing
     const prize = slot && slot.type !== 'none' ? slot : null;
+    // a gift with options: the product given is picked NOW (one with a piece left and stock) and recorded
+    const piece = pickPiece(prize, choices, rand);
     const n = e.used + 1;
     const validMs = prizeHoldMs(cfg);
     // the owner's exception: a second-order prize: 5 days to create the first order, kept until it is delivered, then
@@ -703,8 +780,8 @@ export async function spinWheel(fs, cfg, uid, { now = () => Date.now(), rand = s
       : prize ? { status: 'issued', expiresAt: new Date(at + validMs), issuedExpiry: new Date(at + validMs) } : { status: NO_PRIZE };
     const spin = {
       campaignId: cid, uid, n, prizeId: slot ? slot.id : NO_PRIZE,
-      label: slot ? slot.label : 'حظ أوفر',
-      productId: prize?.productId ?? null, variantId: prize?.variantId ?? null,
+      label: prize ? piece.label : slot ? slot.label : 'حظ أوفر',
+      productId: piece.productId, variantId: piece.variantId, ...(piece.giftOption ? { giftOption: piece.giftOption } : {}),
       // the prize terms, FIXED now (spinTerms): what the customer was shown is what is applied later
       prizeType: prize ? prize.type : 'none',
       ...(prize ? { valueJod: prize.valueJod, minOrderJod: prize.minOrderJod, minOrderRule: campaign.minOrderRule || 'gte', appliesTo: prize.appliesTo, description: prize.description } : {}),
@@ -731,6 +808,7 @@ export async function spinWheel(fs, cfg, uid, { now = () => Date.now(), rand = s
       const i = pooled.findIndex((p) => p.id === prize.id);
       writes.push({ update: { name: fs.name(poolPaths[i]), fields: encodeFields({ remaining: remaining.get(prize.id) - 1 }) }, updateMask: { fieldPaths: ['remaining'] }, currentDocument: { updateTime: poolDocs[i].updateTime } });
       // the budget, on the version read: two spins can never spend the same JOD
+      if (piece.take) writes.push(optionTake(fs, cid, prize.id, piece.take));
       if (costMils(prize) > 0) writes.push(budgetHold(fs, cid, budgetDoc, costMils(prize), bucketOf(prize)));
     }
     const r = await fs.commit(writes);
@@ -910,7 +988,7 @@ export async function wheelStatusWrites(fs, L, orderId, from, to, at) {
         } else {
           writes.push({ update: { name: d.name, fields: encodeFields({ status: 'expired', expiredAt: at, expiredReason: 'first_order_cancelled', issuedExpiry: null, firstOrderId: null }) }, updateMask: { fieldPaths: ['status', 'expiredAt', 'expiredReason', 'issuedExpiry', 'firstOrderId'] }, ...guard });
           writes.push({ update: { name: fs.name(`wheelPool/${ws.campaignId || w.campaignId}_${ws.prizeId}`), fields: {} }, updateMask: { fieldPaths: [] }, updateTransforms: [{ fieldPath: 'remaining', increment: { integerValue: '1' } }], currentDocument: { exists: true } });
-          writes.push(...budgetRelease(fs, { ...ws, campaignId: ws.campaignId || w.campaignId }));
+          writes.push(...prizeRelease(fs, { ...ws, campaignId: ws.campaignId || w.campaignId }));
         }
       }
     }
@@ -926,7 +1004,7 @@ export async function wheelStatusWrites(fs, L, orderId, from, to, at) {
       writes.push({ update: { name: fs.name(`wheelSpins/${w.spinId}`), fields: encodeFields({ status: back, orderId: null, releasedAt: at, issuedExpiry, ...(back === 'expired' ? { expiredAt: at } : {}) }) }, updateMask: { fieldPaths: ['status', 'orderId', 'releasedAt', 'issuedExpiry', ...(back === 'expired' ? ['expiredAt'] : [])] }, currentDocument: { updateTime: spin.updateTime } });
       if (back === 'expired' && sp.prizeId && sp.prizeId !== NO_PRIZE) {
         writes.push({ update: { name: fs.name(`wheelPool/${sp.campaignId || w.campaignId}_${sp.prizeId}`), fields: {} }, updateMask: { fieldPaths: [] }, updateTransforms: [{ fieldPath: 'remaining', increment: { integerValue: '1' } }], currentDocument: { exists: true } });
-        writes.push(...budgetRelease(fs, { ...sp, campaignId: sp.campaignId || w.campaignId }));
+        writes.push(...prizeRelease(fs, { ...sp, campaignId: sp.campaignId || w.campaignId }));
       }
     }
     if (from === 'delivered' && w.chanceEligible && w.uid) {
@@ -981,7 +1059,7 @@ export async function expireUnclaimedPrizes(fs, cfg, { now = Date.now(), pageSiz
         // not 'issued' any more (should not happen): only the stale marker is cleared, nothing is returned
         // only the PRIZE document changes (and its pool unit): the first order itself is never touched
         { update: { name: d.name, fields: encodeFields(valid ? { status: 'expired', expiredAt: new Date(now), issuedExpiry: null, ...(sp.status === 'waiting' ? { expiredReason: sp.firstOrderId ? 'first_order_not_delivered' : 'no_first_order' } : {}) } : { issuedExpiry: null }) }, updateMask: { fieldPaths: valid ? ['status', 'expiredAt', 'issuedExpiry', ...(sp.status === 'waiting' ? ['expiredReason'] : [])] : ['issuedExpiry'] }, currentDocument: { updateTime: d.updateTime } },
-        ...(valid ? [{ update: { name: fs.name(`wheelPool/${sp.campaignId}_${sp.prizeId}`), fields: {} }, updateMask: { fieldPaths: [] }, updateTransforms: [{ fieldPath: 'remaining', increment: { integerValue: '1' } }], currentDocument: { exists: true } }, ...budgetRelease(fs, sp)] : []),
+        ...(valid ? [{ update: { name: fs.name(`wheelPool/${sp.campaignId}_${sp.prizeId}`), fields: {} }, updateMask: { fieldPaths: [] }, updateTransforms: [{ fieldPath: 'remaining', increment: { integerValue: '1' } }], currentDocument: { exists: true } }, ...prizeRelease(fs, sp)] : []),
       ]);
       if (r.ok && valid) expired += 1;
     }
