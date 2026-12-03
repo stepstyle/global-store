@@ -22,7 +22,7 @@ export type AdminSlot = {
 };
 export type AdminCampaign = {
   active: boolean; minOrderJod: number; minOrderRule?: 'gte' | 'gt'; budgetJod: number; budgetPer100Jod?: number | null; budgetStartJod?: number; noPrizeWeight?: number; winPerMille?: number | null; startsAt: string; endsAt: string; giftOnCancel: 'return' | 'expire';
-  freeFirstChance?: boolean; openGiftsPerPhone?: number; prizeValidDays?: number; terms?: string; termsEn?: string; prizes: AdminSlot[];
+  freeFirstChance?: boolean; spinPerOrder?: boolean; openGiftsPerPhone?: number; prizeValidDays?: number; terms?: string; termsEn?: string; prizes: AdminSlot[];
 };
 export type AdminWheel = { mode: string; campaignId: string; prizeHoldMinutes: number; exists: boolean; updateTime: string | null; campaign: AdminCampaign | null; errors: string[]; warnings: string[]; pool: Record<string, number | null>;
   budget?: { deliveredOrders: number; allowanceJod: number; capJod: number; heldJod: number; spentJod: number; availableJod: number; usedPct: number; per100Jod: number | null; startJod: number; inkindHeldJod?: number; inkindSpentJod?: number } };
@@ -278,7 +278,7 @@ export function decCampaign(): AdminCampaign {
   });
   return withFixedChance({
     active: false, minOrderJod: 5, minOrderRule: 'gt', budgetJod: DEC_BUDGET_JOD, budgetStartJod: DEC_BUDGET_JOD, budgetPer100Jod: 0,
-    winPerMille: DEC_WIN_PER_MILLE, startsAt: DEC_STARTS_AT, endsAt: DEC_ENDS_AT, giftOnCancel: 'return', freeFirstChance: true, openGiftsPerPhone: 1, prizeValidDays: 7,
+    winPerMille: DEC_WIN_PER_MILLE, startsAt: DEC_STARTS_AT, endsAt: DEC_ENDS_AT, giftOnCancel: 'return', freeFirstChance: true, spinPerOrder: false, openGiftsPerPhone: 1, prizeValidDays: 7,
     terms: DEC_TERMS, termsEn: DEC_TERMS_EN, prizes,
   });
 }

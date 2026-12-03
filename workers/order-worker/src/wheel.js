@@ -257,6 +257,8 @@ export function checkCampaign(raw) {
   if (!['return', 'expire'].includes(raw.giftOnCancel)) fail('سياسة الجائزة عند الإلغاء غير صالحة');
   if (!Array.isArray(raw.prizes) || raw.prizes.length > MAX_SLOTS) fail(`عدد الخانات يجب ألا يتجاوز ${MAX_SLOTS}`);
   // freeFirstChance (default TRUE = the welcome spin of every new account; false only with the owner's approval)
+  // spinPerOrder (default TRUE = a delivered qualifying order earns one more spin; false = ONLY the welcome spin in this
+  // campaign — the December ad campaign: «لفة ترحيبية واحدة خلال الحملة»)
   // openGiftsPerPhone: prizes attached to not-yet-delivered orders at the same time for one delivery number (default 1).
   // prizeValidDays: an unclaimed prize expires (default 30); the cron returns it to the pool ONLY while unclaimed.
   const openGiftsPerPhone = raw.openGiftsPerPhone === undefined ? 1 : int(raw.openGiftsPerPhone);
@@ -382,7 +384,7 @@ export function checkCampaign(raw) {
   if (raw.active === true && budgetPer100Jod !== null && budgetStartJod === 0 && prizes.some((p) => p.type !== 'none' && p.active)) warnings.push('الرصيد الافتتاحي 0: لن تُسحب أي جائزة قبل تسليم أول الطلبات (12 د.أ لكل 100 طلب مُسلَّم تُضاف تدريجيًا)');
   if (errors.length) return { campaign: null, errors, warnings };
   return {
-    campaign: { freeFirstChance: raw.freeFirstChance !== false, openGiftsPerPhone, prizeValidDays, active: raw.active === true, minOrderJod, minOrderRule, budgetJod, budgetPer100Jod, budgetStartJod, noPrizeWeight, winPerMille, startsAt, endsAt, giftOnCancel: raw.giftOnCancel, prizes, terms: typeof raw.terms === 'string' ? raw.terms.slice(0, 2000) : '', termsEn: typeof raw.termsEn === 'string' ? raw.termsEn.slice(0, 2000) : '' },
+    campaign: { freeFirstChance: raw.freeFirstChance !== false, spinPerOrder: raw.spinPerOrder !== false, openGiftsPerPhone, prizeValidDays, active: raw.active === true, minOrderJod, minOrderRule, budgetJod, budgetPer100Jod, budgetStartJod, noPrizeWeight, winPerMille, startsAt, endsAt, giftOnCancel: raw.giftOnCancel, prizes, terms: typeof raw.terms === 'string' ? raw.terms.slice(0, 2000) : '', termsEn: typeof raw.termsEn === 'string' ? raw.termsEn.slice(0, 2000) : '' },
     errors,
     warnings,
   };
@@ -615,7 +617,7 @@ export async function wheelPublic(fs, cfg, { now = Date.now() } = {}) {
   const slots = open.ok ? displaySlots(campaign, await poolRemaining(fs, cfg.wheelCampaignId, campaign), now) : [];
   return {
     status: 200,
-    body: { ok: true, campaign: open.ok ? 'open' : open.code, slots, minOrderJod: campaign?.minOrderJod ?? null, minOrderRule: campaign?.minOrderRule ?? 'gte', prizeHoldMinutes: prizeHoldMs(cfg) / 60_000, terms: campaign?.terms ?? '', termsEn: campaign?.termsEn ?? '', giftOnCancel: campaign?.giftOnCancel ?? 'expire' },
+    body: { ok: true, campaign: open.ok ? 'open' : open.code, slots, minOrderJod: campaign?.minOrderJod ?? null, minOrderRule: campaign?.minOrderRule ?? 'gte', prizeHoldMinutes: prizeHoldMs(cfg) / 60_000, terms: campaign?.terms ?? '', termsEn: campaign?.termsEn ?? '', giftOnCancel: campaign?.giftOnCancel ?? 'expire', spinPerOrder: campaign?.spinPerOrder !== false },
   };
 }
 
@@ -646,7 +648,7 @@ export async function wheelState(fs, cfg, uid, { now = Date.now() } = {}) {
     status: 200,
     body: {
       ok: true, mode: cfg.wheelMode, campaign: open.ok ? 'open' : open.code, tier, deliveredOrders: delivered,
-      minOrderJod: campaign?.minOrderJod ?? null, minOrderRule: campaign?.minOrderRule ?? 'gte', terms: campaign?.terms ?? '', termsEn: campaign?.termsEn ?? '', prizeHoldMinutes: prizeHoldMs(cfg) / 60_000,
+      minOrderJod: campaign?.minOrderJod ?? null, minOrderRule: campaign?.minOrderRule ?? 'gte', terms: campaign?.terms ?? '', termsEn: campaign?.termsEn ?? '', spinPerOrder: campaign?.spinPerOrder !== false, prizeHoldMinutes: prizeHoldMs(cfg) / 60_000,
       chancesLeft: open.ok ? Math.max(0, e.granted - e.used) : 0, spins, slots,
       // for the "second order" discount: true = the NEXT order is the account's actual second (one order, delivered)
       previousDelivered: sst ? sst.state === 'one_delivered' : null,

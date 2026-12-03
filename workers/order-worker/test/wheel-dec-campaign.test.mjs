@@ -420,3 +420,26 @@ test('DC14 the dashboard template SAVED through the admin endpoint: 15% fixed on
   const sp = await gSpin(t);
   if (before4) assert.notEqual(sp.status, 200, 'no spin before the campaign starts');
 });
+
+test('DC15 «لفة ترحيبية واحدة خلال الحملة»: with spinPerOrder=false a DELIVERED qualifying order of an account earns NO extra spin (only the welcome one); the default (other campaigns) still earns one; /wheel/public says which', async () => {
+  const ALICE = 'aliceUid000000000000000000A1';
+  const accountOrder = (uid) => {
+    const o = guestOrder('p-501'); o.userId = uid; return o;
+  };
+  const deliverIt = async (id) => { for (const s of ['processing', 'shipped', 'delivered']) assert.equal((await setStatus(id, s)).status, 200, s); };
+  const state = async (uid) => (await callWorker(env(), { path: '/wheel/state', headers: await authH(uid) })).body;
+  for (const [extra, expectSpins, expectFlag] of [[{ spinPerOrder: false }, 1, false], [{}, 2, true]]) {
+    await clearDb(); await seedProducts(PRODUCTS); await putDoc('config/roles', { ownerUid: OWNER });
+    await seed(nine('none'), extra);
+    assert.equal((await pub()).body.spinPerOrder, expectFlag, 'public answer carries the setting');
+    assert.equal((await state(ALICE)).chancesLeft, 1, 'the welcome spin');
+    const o = accountOrder(ALICE);
+    const r = await callWorker(env(), { method: 'POST', path: '/create-order', headers: await authH(ALICE), body: { order: o } });
+    assert.equal(r.status, 200, r.text);
+    await deliverIt(o.id);
+    const st = await state(ALICE);
+    assert.equal(st.spinPerOrder, expectFlag);
+    assert.equal(st.chancesLeft, expectSpins, expectFlag ? 'default: +1 per delivered qualifying order' : 'December: still only the welcome spin');
+    assert.equal(!!(await getDecoded(`wheelGrants/${o.id}`)), expectFlag, 'grant record only when the campaign gives per-order spins');
+  }
+});

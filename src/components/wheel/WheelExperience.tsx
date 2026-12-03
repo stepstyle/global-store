@@ -55,6 +55,8 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
   const noPrizeNow = slots.length > 0 && !slots.some((s) => s.type !== 'none' && slotOpen(s));
   // the campaign terms in both languages (English falls back to the Arabic text when the owner left it empty)
   const [giftOnCancel, setGiftOnCancel] = useState<'return' | 'expire'>(initialOpen && initial?.giftOnCancel === 'return' ? 'return' : 'expire');
+  // false = this campaign gives ONLY the welcome spin (the server grants no spin per order): no text may promise more
+  const [spinPerOrder, setSpinPerOrder] = useState(!(initialOpen && initial?.spinPerOrder === false));
   const [terms, setTerms] = useState({ ar: initialOpen && initial ? initial.terms : '', en: initialOpen && initial ? initial.termsEn || '' : '' });
   const [st, setSt] = useState<WheelState | null>(null);
   // this browser's guest result (not signed in): the wheel is "used" — shown again, never drawn again
@@ -128,6 +130,7 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
     setSlots(p.value.slots);
     setTerms({ ar: p.value.terms, en: p.value.termsEn || '' });
     setGiftOnCancel(p.value.giftOnCancel === 'return' ? 'return' : 'expire');
+    setSpinPerOrder(p.value.spinPerOrder !== false);
     setHoldMin(p.value.prizeHoldMinutes);
     setPhase('ready');
     if (getFirebaseAuth()?.currentUser) await loadAccount();
@@ -173,7 +176,9 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
     if (!state) return;
     if (state.campaign !== 'open') { setPhase('closed'); return; }
     if (state.chancesLeft < 1) {
-      setMsg(L('لا توجد لفة متاحة الآن. تحصل على لفة جديدة مع كل طلب مؤهَّل جديد بعد تسليمه.', 'No spin available now. You get a new spin with every new qualifying order once it is delivered.'));
+      setMsg(spinPerOrder
+        ? L('لا توجد لفة متاحة الآن. تحصل على لفة جديدة مع كل طلب مؤهَّل جديد بعد تسليمه.', 'No spin available now. You get a new spin with every new qualifying order once it is delivered.')
+        : L('استخدمت لفّتك الترحيبية في هذه الحملة، ونتيجتك محفوظة.', 'You have used your welcome spin for this campaign; your result is saved.'));
       return;
     }
     // a FRESH single-use token for this spin (none configured = none sent; the Worker decides)
@@ -245,12 +250,13 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
           result={celebrate} won={usablePrize(celebrate) || prizeWaiting(celebrate)} icon={slots.find((s) => s.id === celebrate.prizeId)?.icon}
           isAR={isAR} holdMin={holdMin} secondDays={secondH / 24} guest={!celebrate.spinId} hasCart={Array.isArray(cart) && cart.length > 0}
           cartSubtotal={Array.isArray(cart) ? cart.reduce((s: number, i: any) => s + (Number(i?.price) || 0) * (Number(i?.quantity) || 0), 0) : null}
-          onClose={closeResult} onExpire={onExpire}
+          onClose={closeResult} onExpire={onExpire} spinPerOrder={spinPerOrder}
         />
       )}
       {WHEEL_TEST_BUILD && <p className={`mb-2 inline-block rounded-full bg-gold-100 px-3 py-1 text-[11px] font-black text-gold-800 ${variant === 'popup' ? 'me-14' : ''}`} data-testid="wheel-test-badge">{L('نسخة تجريبية — ليست حملة حقيقية', 'Test version — not a real campaign')}</p>}
       <h2 className={`font-heading text-2xl font-black text-ink-950 ${variant === 'popup' ? 'pe-14' : ''}`} id="wheel-title">{L('دولاب الحظ', 'Lucky wheel')}</h2>
-      <p className="mt-1 text-sm font-medium text-ink-700">{L('لفّة ترحيبية واحدة الآن دون تسجيل، ولفّة جديدة مع كل طلب مؤهَّل جديد.', 'One welcome spin now, no sign-in needed, and a new spin with every new qualifying order.')}</p>
+      <p className="mt-1 text-sm font-medium text-ink-700">{spinPerOrder ? L('لفّة ترحيبية واحدة الآن دون تسجيل، ولفّة جديدة مع كل طلب مؤهَّل جديد.', 'One welcome spin now, no sign-in needed, and a new spin with every new qualifying order.')
+        : L('🎁 جرّب حظك بلفة ترحيبية واحدة خلال الحملة، واربح جائزة مميزة مع طلبك عند استيفاء الشروط.', '🎁 Try your luck with one welcome spin during the campaign, and win a special prize with your order when the conditions are met.')}</p>
 
       {phase === 'loading' && (
         <div className="mt-6 flex items-center justify-center gap-2 text-ink-500" role="status" data-testid="wheel-loading">
@@ -341,7 +347,7 @@ export default function WheelExperience({ variant = 'page', onClose, onClosed, i
           )}
 
           {/* honesty: the segments are drawn the SAME size; the chances are not — say so and show them */}
-          <p className="mt-4 text-center text-[11px] font-bold text-ink-600" data-testid="wheel-odds-note">{L('حجم الخانات متساوٍ ولا يمثّل فرصة الفوز؛ معظم اللفات «حظ أوفر»، والخانات الرمادية المقفلة لا يمكن ربحها الآن. الفرص الفعلية في «فرص الفوز» أدناه.', 'Segments are drawn the same size; that is not the chance of winning — most spins are "better luck", and grey 🔒 segments cannot be won now. The real chances are under "Chances" below.')}</p>
+          <p className="mt-4 text-center text-[11px] font-bold leading-relaxed text-ink-600" data-testid="wheel-odds-note">{L('حجم الخانات متساوٍ ولا يمثّل فرصة الفوز؛ معظم اللفات «حظ أوفر»، والخانات الرمادية المقفلة لا يمكن ربحها الآن. الفرص الفعلية في «فرص الفوز» أدناه.', 'Segments are drawn the same size; that is not the chance of winning — most spins are "better luck", and grey 🔒 segments cannot be won now. The real chances are under "Chances" below.')}</p>
           {slots.some((s) => s.chance !== null) && (
             <details className="mt-3 text-xs text-ink-700" data-testid="wheel-odds">
               <summary className="cursor-pointer font-black">{L('فرص الفوز', 'Chances')}</summary>

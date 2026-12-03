@@ -163,6 +163,7 @@ export default function WheelAdmin() {
                 </select>
               </div>
               <div className="flex items-end"><label className="flex items-center gap-2 text-sm font-bold"><input type="checkbox" checked={draft.freeFirstChance !== false} onChange={(e) => setC({ freeFirstChance: e.target.checked })} /> لفة ترحيبية لكل حساب جديد</label></div>
+              <div className="flex items-end"><label className="flex items-center gap-2 text-sm font-bold"><input type="checkbox" data-testid="wheel-admin-spin-per-order" checked={draft.spinPerOrder !== false} onChange={(e) => setC({ spinPerOrder: e.target.checked })} /> لفة إضافية مع كل طلب مؤهَّل يُسلَّم (أوقفها لحملة اللفة الترحيبية الواحدة)</label></div>
             </div>
             <div className="mt-3"><label className={lbl}>الشروط التي يراها الزبون</label><textarea className={`${field} min-h-[70px]`} maxLength={2000} value={draft.terms || ''} onChange={(e) => setC({ terms: e.target.value })} /></div>
             <div className="mt-3"><label className={lbl}>الشروط بالإنجليزية (للواجهة الإنجليزية)</label><textarea dir="ltr" className={`${field} min-h-[70px]`} maxLength={2000} value={draft.termsEn || ''} onChange={(e) => setC({ termsEn: e.target.value })} data-testid="wheel-admin-terms-en" /></div>

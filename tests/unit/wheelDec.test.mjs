@@ -210,3 +210,18 @@ test('9 segments always, in their place: grey ones are NEVER drawn (exact, every
   assert.ok(Math.abs(none.filter((x) => x.type === 'none').reduce((t, x) => t + x.chance, 0) - 1) < 0.005);
   assert.equal(exactDraw(c, pool, at).win, 0);
 });
+
+test('December = ONE welcome spin during the campaign: the template turns off the per-order spin, the Worker keeps it off; other campaigns unchanged', () => {
+  const c = decCampaign();
+  assert.equal(c.spinPerOrder, false, 'template: no extra spin per delivered order');
+  const chk = checkCampaign(storableDraft(c));
+  assert.deepEqual(chk.errors, []);
+  assert.equal(chk.campaign.spinPerOrder, false, 'Worker: the setting is kept');
+  assert.equal(chk.campaign.freeFirstChance, true, 'the welcome spin stays');
+  const { spinPerOrder: _s, ...old } = storableDraft(c);
+  assert.equal(checkCampaign(old).campaign.spinPerOrder, true, 'a campaign without the setting: unchanged (one spin per delivered order)');
+  // the December terms say the same thing: one welcome spin per visitor — never «a new spin with every order»
+  assert.match(DEC_TERMS, /لفة ترحيبية واحدة لكل زائر/);
+  assert.match(DEC_TERMS_EN, /One welcome spin per visitor/);
+  for (const t of [DEC_TERMS, DEC_TERMS_EN]) assert.doesNotMatch(t, /مع كل طلب|every (new )?(qualifying )?order/i);
+});

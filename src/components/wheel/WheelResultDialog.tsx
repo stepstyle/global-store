@@ -34,8 +34,10 @@ function Confetti() {
 }
 
 export default function WheelResultDialog({
-  result, won, icon, isAR, holdMin, secondDays, guest, hasCart, cartSubtotal = null, onClose, onExpire,
+  result, won, icon, isAR, holdMin, secondDays, guest, hasCart, cartSubtotal = null, onClose, onExpire, spinPerOrder = true,
 }: {
+  /** false = the campaign gives only the welcome spin: never promise another one */
+  spinPerOrder?: boolean;
   result: WheelSpin; won: boolean; icon?: string; isAR: boolean; holdMin: number; secondDays: number; guest: boolean; hasCart: boolean;
   /** the cart's products total now (display only: the order server re-checks with live prices) */
   cartSubtotal?: number | null;
@@ -144,7 +146,9 @@ export default function WheelResultDialog({
                 {L('حظ أوفر هذه المرة', 'Better luck this time')}
               </h2>
               <p id="wheel-result-desc" className="mt-2 text-[15px] font-medium leading-relaxed text-ink-700" data-testid="wheel-result-detail">
-                {L('شكرًا لمشاركتك! تحصل على لفّة جديدة مع كل طلب مؤهَّل جديد.', 'Thanks for playing! You get a new spin with every new qualifying order.')}
+                {spinPerOrder
+                  ? L('شكرًا لمشاركتك! تحصل على لفّة جديدة مع كل طلب مؤهَّل جديد.', 'Thanks for playing! You get a new spin with every new qualifying order.')
+                  : L('شكرًا لمشاركتك! نتمنى لك تسوّقًا ممتعًا.', 'Thanks for playing! Enjoy your shopping.')}
               </p>
               <div className="mt-5 grid">
                 <button

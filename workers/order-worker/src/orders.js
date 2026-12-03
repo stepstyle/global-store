@@ -195,7 +195,7 @@ async function buildAndCommit(fs, cfg, { input, hash, mode, existingOrder, strip
           campaignId: wheel.campaignId, uid: wheel?.uid || verifiedUid, spinId: gift?.spinId ?? null, prizeId: gift?.prizeId ?? null,
           prizeType: gift?.type ?? null, prizeLabel: gift?.label ?? null, prizeMinOrderJod: prizeMin,
           discountJod: pricing.wheelDiscount ?? 0, shippingWaivedJod: pricing.shippingWaived ?? 0,
-          qualifyingSubtotal, paidSubtotal, chanceEligible: meetsMin(qualifyingSubtotal, campaign.minOrderJod, campaign.minOrderRule || 'gte'),
+          qualifyingSubtotal, paidSubtotal, chanceEligible: campaign.spinPerOrder !== false && meetsMin(qualifyingSubtotal, campaign.minOrderJod, campaign.minOrderRule || 'gte'),
           giftOnCancel: campaign.giftOnCancel, freeFirstChance: campaign.freeFirstChance, phoneKey: phoneGift?.key ?? null,
           // second-order prizes: their window after the account's first delivery (src/wheel.js), carried for fulfilment.js
           secondOrderHours: secondOrderWindowMs(cfg) / 3_600_000,
