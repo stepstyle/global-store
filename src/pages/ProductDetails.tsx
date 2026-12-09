@@ -21,6 +21,7 @@ import { earlyProduct, samePlainData } from '../services/productEarly';
 import { isPublicVerified } from '../services/verifiedReviews';
 import { StarsRow } from '../components/reviews/ReviewParts';
 import { metaEvents } from '../services/tracking';
+import { cloudinaryTransform } from '../components/LazyImage';
 // the reviews tab (form, list, admin moderation) is loaded only when it is opened: nothing added to the first paint
 const ProductReviews = React.lazy(() => import('../components/reviews/ProductReviews'));
 
@@ -128,9 +129,15 @@ const renderRichText = (raw: string) => {
   );
 };
 
+// the main photo: a Cloudinary copy RESIZED to the screen (srcset) instead of the full original (up to 1000 px and
+// 60–135 KB for a ~350 px box on a phone). A resized copy that fails -> the original once -> "unavailable".
+const MAIN_WIDTHS = [480, 720, 960, 1200];
 const StableProductImage = ({ src, alt, className = '', style }: { src: string; alt: string; className?: string; style?: React.CSSProperties }) => {
   const [failed, setFailed] = useState(false);
-  useEffect(() => { setFailed(false); }, [src]);
+  const [raw, setRaw] = useState(false);
+  useEffect(() => { setFailed(false); setRaw(false); }, [src]);
+  const resized = !raw && String(src || '').includes('res.cloudinary.com') && String(src || '').includes('/upload/');
+  const srcSet = resized ? MAIN_WIDTHS.map((w) => `${cloudinaryTransform(src, w, undefined, 'limit')} ${w}w`).join(', ') : undefined;
   if (!src || failed) {
     return (
       <div className="w-full h-full flex flex-col items-center justify-center bg-slate-50 text-slate-300">
@@ -141,13 +148,15 @@ const StableProductImage = ({ src, alt, className = '', style }: { src: string; 
   }
   return (
     <img
-      src={src}
+      src={resized ? cloudinaryTransform(src, 960, undefined, 'limit') : src}
+      srcSet={srcSet}
+      sizes={resized ? '(min-width: 1024px) 560px, 92vw' : undefined}
       alt={alt}
       loading="eager"
       // the product's main photo is what the visitor came for: fetched before the thumbnails / similar products
       fetchPriority="high"
       decoding="async"
-      onError={() => setFailed(true)}
+      onError={() => (resized ? setRaw(true) : setFailed(true))}
       className={`w-full h-full object-contain bg-white ${className}`}
       style={style}
     />
@@ -240,7 +249,8 @@ const ProductDetails: React.FC = () => {
     isLoading,
     user,
     showToast,
-    language
+    language,
+    isCartOpen
   } = useCart();
 
   const isAR = language === 'ar';
@@ -471,7 +481,7 @@ const ProductDetails: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50/50 py-4 lg:py-12 relative">
+    <div className="min-h-screen bg-slate-50/50 pt-4 pb-28 lg:py-12 relative">
       <SEO title={productTitle} description={displayDesc} image={heroPoster || ''} type="product" />
 
       {/* opened from a suggestion in checkout: one tap back (the details typed there are kept, services/checkoutDraft.ts) */}
@@ -524,7 +534,7 @@ const ProductDetails: React.FC = () => {
                             </div>
                           </div>
                         ) : (
-                          <img loading="lazy" decoding="async" src={media.url} alt={`thumb-${idx}`} className="w-full h-full object-cover" />
+                          <img loading="lazy" decoding="async" src={cloudinaryTransform(media.url, 200, undefined, 'limit')} alt={`thumb-${idx}`} className="w-full h-full object-cover" />
                         )}
                       </button>
                     ))}
@@ -700,6 +710,42 @@ const ProductDetails: React.FC = () => {
             </div>
           </div>
         )}
+      </div>
+
+      {/* phones / tablets: price + «أضف للسلة» always on screen (the main button sits below the photo); the cookie bar
+          and the assistant button move ABOVE this bar (index.css), so nothing covers the price or the button. Gone while the
+          cart drawer is open (its own checkout button sits at the bottom) and below every dialog layer (z-[45]) */}
+      {!isCartOpen && !showNotifyModal && <MobileBuyBar
+        price={formatMoneyJOD(displayPrice)}
+        originalPrice={displayOriginalPrice ? formatMoneyJOD(displayOriginalPrice) : ''}
+        onSale={!!pdSale.onSale}
+        inStock={isInStock}
+        isAR={isAR}
+        onAdd={() => (isInStock ? addToCartWithQty(product, qty) : setShowNotifyModal(true))}
+      />}
+    </div>
+  );
+};
+
+const MobileBuyBar = ({ price, originalPrice, onSale, inStock, isAR, onAdd }: { price: string; originalPrice: string; onSale: boolean; inStock: boolean; isAR: boolean; onAdd: () => void }) => {
+  useEffect(() => {
+    const h = document.documentElement;
+    h.setAttribute('data-product-bar', '');
+    return () => h.removeAttribute('data-product-bar');
+  }, []);
+  return (
+    <div data-testid="product-buy-bar" className="lg:hidden fixed inset-x-0 bottom-0 z-[45] bg-white/95 backdrop-blur border-t border-slate-200 shadow-[0_-6px_20px_rgba(15,23,42,0.08)] px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+      <div className="mx-auto flex max-w-xl items-center gap-3">
+        <div className="min-w-0 shrink-0">
+          <div data-testid="product-buy-bar-price" className={`font-heading text-[22px] font-bold leading-tight tabular-nums ${onSale ? 'text-rose-700' : 'text-ink-900'}`}>{price}</div>
+          {originalPrice && <div className="text-[12px] font-bold text-slate-400 line-through tabular-nums">{originalPrice}</div>}
+        </div>
+        <button
+          type="button" onClick={onAdd} data-testid="product-buy-bar-add"
+          className={`flex-1 h-12 rounded-2xl text-[16px] font-bold flex items-center justify-center gap-2 transition ${inStock ? 'bg-ink-900 text-white active:bg-gold-500' : 'bg-paper-200 text-ink-500'}`}
+        >
+          {inStock ? (isAR ? 'أضف للسلة' : 'Add to cart') : (isAR ? 'أعلمني عند التوفر' : 'Notify me')}
+        </button>
       </div>
     </div>
   );

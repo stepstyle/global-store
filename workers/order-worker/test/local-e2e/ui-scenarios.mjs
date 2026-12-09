@@ -72,9 +72,9 @@ async function openCheckout(tab, base) {
 }
 
 /** Fill step 1 (guest, Zarqa: standard shipping 3 JOD), go to step 3 (COD). */
-async function fillToPayment(tab, phoneLocal, name = 'زبون اختبار محلي') {
+async function fillToPayment(tab, phoneLocal, name = 'زبون اختبار محلي', email = 'buyer@example.com') {
   await tab.evaluate(`(() => { ${SET_VAL}
-    setVal(document.querySelector('input[placeholder^="name@example.com"]'), 'buyer@example.com');
+    setVal(document.querySelector('input[placeholder^="name@example.com"]'), ${JSON.stringify(email)});
     setVal(document.querySelector('input[placeholder="الاسم الأول والأخير"]'), ${JSON.stringify(name)});
     setVal(document.querySelector('input[placeholder="0791234567"]'), ${JSON.stringify(phoneLocal)});
     setVal([...document.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === 'zarqa')), 'zarqa');
@@ -162,6 +162,21 @@ export function buildUiScenarios(ctx) {
         assert.equal(await tab.evaluate(CART_LEN), 0, 'cart emptied only after confirmation');
         assert.equal(await countOrdersByPhone('+962791000001'), 1);
         assert.equal(await stock(), 8);
+      }],
+      ['U01E', 'guest WITHOUT e-mail (optional now): success page, order saved once with no e-mail, stock once, cart emptied', async (tab) => {
+        await openCheckout(tab, ctx.base);
+        await fillToPayment(tab, '0791000011', 'زبون بدون بريد', '');
+        await confirm(tab);
+        assert.equal(await waitOutcome(tab), 'success');
+        assert.equal(await successStatus(tab), 'success');
+        assert.equal(await tab.evaluate(CART_LEN), 0, 'cart emptied only after confirmation');
+        assert.equal(await countOrdersByPhone('+962791000011'), 1, 'exactly one order');
+        assert.equal(await stock(), 8, 'stock deducted once (2 of 10)');
+        const orderId = decodeURIComponent((await tab.evaluate('location.hash')).slice('#/order-success/'.length).split('?')[0].split('/')[0]);
+        const order = await get(`orders/${orderId}`);
+        assert.ok(order, `order ${orderId} saved`);
+        assert.ok(!order.customerEmail, `no e-mail stored (got ${JSON.stringify(order.customerEmail)})`);
+        assert.equal(order.address?.phone, '+962791000011', 'the phone is the contact');
       }],
       ['U02', 'success page REFRESH re-verifies with the Worker (still success)', async (tab) => {
         await openCheckout(tab, ctx.base);

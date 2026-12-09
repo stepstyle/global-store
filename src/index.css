@@ -7,6 +7,13 @@
 @media (max-width: 767.98px) {
   html[data-cookie-bar] [data-testid="assistant-open"] { bottom: 5.25rem; }
 }
+/* product page on phones / tablets: the fixed buy bar (price + «أضف للسلة») stays visible — the cookie bar and the
+   assistant button sit ABOVE it instead of covering it (ProductDetails.tsx MobileBuyBar) */
+@media (max-width: 1023.98px) {
+  html[data-product-bar] [data-testid="cookie-bar"] { bottom: 4.75rem; }
+  html[data-product-bar] [data-testid="assistant-open"] { bottom: 5.5rem; }
+  html[data-product-bar][data-cookie-bar] [data-testid="assistant-open"] { bottom: 10.5rem; }
+}
 
 /* ============================================================
    Dair Sharaf — "Scholar" identity (ink navy · gold · paper)

@@ -376,4 +376,5 @@ const LazyImage: React.FC<LazyImageProps> = ({
   );
 };
 
+export { cloudinaryTransform };
 export default LazyImage;

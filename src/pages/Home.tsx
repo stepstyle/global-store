@@ -11,20 +11,22 @@ import ProductCard from '../components/ProductCard';
 import LazyImage from '../components/LazyImage';
 import { useCart } from '../App';
 import SEO from '../components/SEO';
-import { ProductSkeletonGrid } from '../components/Skeleton';
+import { ProductSkeletonGrid, ProductCardSkeleton } from '../components/Skeleton';
 import { shopTo } from '../config/nav';
 import { STORE_WHATSAPP_URL } from '../config/contact';
 import SmartFinder from '../components/SmartFinder';
+import { CAMPAIGN, CAMPAIGN_PATH, campaignProducts } from '../config/campaign';
+import { isAdVisit } from '../services/adVisit';
 
 const FB_URL = 'https://www.facebook.com/maktabatdayrsharafaleilmia/';
 const IG_URL = 'https://www.instagram.com/deirsharaf/';
 const MAPS_URL = 'https://maps.app.goo.gl/JeK1tvF4jysnLgjM9?g_st=iw';
 
 const DEPARTMENTS = [
-  { category: 'Stationery', ar: 'القرطاسية', en: 'Stationery', subAr: 'دفاتر، أقلام، ألوان وأدوات هندسة', subEn: 'Notebooks, pens, colours & geometry', image: '/images/categories/notebooks.png', Icon: GraduationCap, tone: 'from-royal-50 to-paper-100' },
-  { category: 'Games', ar: 'الألعاب', en: 'Toys', subAr: 'تعليمية، تركيب، منتسوري وألعاب جماعية', subEn: 'Educational, building, Montessori', image: '/images/categories/blocks.png', Icon: Blocks, tone: 'from-gold-50 to-paper-100' },
-  { category: 'BabyGear', ar: 'مستلزمات وركوب', en: 'Ride-ons & Baby', subAr: 'بسكليتات، سيارات ركوب وعربيات', subEn: 'Bikes, ride-on cars & strollers', image: '/images/categories/bicycles.png', Icon: Bike, tone: 'from-emerald-50 to-paper-100' },
-  { category: 'Gifts', ar: 'الهدايا', en: 'Gifts', subAr: 'صناديق هدايا وتغليف وحفلات', subEn: 'Gift boxes, wrapping & parties', image: '/images/categories/gift-boxes.png', Icon: Gift, tone: 'from-rose-50 to-paper-100' },
+  { category: 'Stationery', ar: 'القرطاسية', en: 'Stationery', subAr: 'دفاتر، أقلام، ألوان وأدوات هندسة', subEn: 'Notebooks, pens, colours & geometry', image: '/images/categories/notebooks-360.webp', Icon: GraduationCap, tone: 'from-royal-50 to-paper-100' },
+  { category: 'Games', ar: 'الألعاب', en: 'Toys', subAr: 'تعليمية، تركيب، منتسوري وألعاب جماعية', subEn: 'Educational, building, Montessori', image: '/images/categories/blocks-360.webp', Icon: Blocks, tone: 'from-gold-50 to-paper-100' },
+  { category: 'BabyGear', ar: 'مستلزمات وركوب', en: 'Ride-ons & Baby', subAr: 'بسكليتات، سيارات ركوب وعربيات', subEn: 'Bikes, ride-on cars & strollers', image: '/images/categories/bicycles-360.webp', Icon: Bike, tone: 'from-emerald-50 to-paper-100' },
+  { category: 'Gifts', ar: 'الهدايا', en: 'Gifts', subAr: 'صناديق هدايا وتغليف وحفلات', subEn: 'Gift boxes, wrapping & parties', image: '/images/categories/gift-boxes-360.webp', Icon: Gift, tone: 'from-rose-50 to-paper-100' },
 ];
 
 const TOY_CHIPS = [
@@ -127,6 +129,41 @@ const Home: React.FC = () => {
   const featuredOffers = useMemo(() => [...offers].sort((a, b) => b.percent - a.percent || b.save - a.save || (a.p.id < b.p.id ? -1 : 1)).slice(0, 8).map((o) => o.p), [offers]);
   const maxOffer = useMemo(() => offers.reduce((m, o) => Math.max(m, o.percent), 0), [offers]);
 
+  // the products of the current ad, in the ad's order (live catalogue data). A visitor who ARRIVED FROM THE AD sees them
+  // FIRST (above the hero, photos requested at once): the ad opens the home page, and none of these products was on it
+  const fromAd = useMemo(() => isAdVisit(), []);
+  const campaignSource = fromAd ? list : railList;
+  const campaign = useMemo(() => campaignProducts(campaignSource), [campaignSource]);
+  // until the catalogue arrives the rail is drawn with placeholders of the same size: its space is kept from the first
+  // paint, so nothing below it (hero, categories) jumps when the products appear
+  // (the same list the rail reads: for normal visitors the deferred one — otherwise the rail would close for a moment
+  // between "catalogue arrived" and "rail rendered" and the page would jump twice)
+  const railWaiting = campaignSource.length === 0 && CAMPAIGN.productIds.length > 0;
+  const campaignRail = (top: boolean) => (campaign.length > 0 || railWaiting) && (
+    <section className={top ? 'ds-container pt-4 pb-6 sm:pt-6 sm:pb-8' : 'ds-container py-10 sm:py-14'} data-testid="campaign-rail" data-position={top ? 'top' : 'below'}>
+      <div className="flex items-end justify-between gap-3 mb-3 sm:mb-5">
+        <div className="min-w-0">
+          <h2 className="font-heading font-bold text-[20px] sm:text-[28px] text-ink-900 leading-tight">{L(CAMPAIGN.titleAr, CAMPAIGN.titleEn)}</h2>
+          <p className="text-[13px] sm:text-[14px] text-ink-500 mt-0.5">{L('اضغط على المنتج لتفاصيله أو أضفه للسلة مباشرة', 'Tap a product for details, or add it to the cart')}</p>
+        </div>
+        <Link to={CAMPAIGN_PATH} className="shrink-0 text-[13px] sm:text-[14px] font-bold text-royal-700 hover:underline" data-testid="campaign-rail-all">{L('عرض الكل', 'See all')}</Link>
+      </div>
+      <div className="flex gap-3 sm:gap-4 overflow-x-auto snap-x snap-mandatory scrollbar-hide -mx-4 px-4 pb-2">
+        {railWaiting
+          ? [0, 1, 2, 3, 4].map((i) => (
+            <div key={i} className="snap-start shrink-0 w-[46%] sm:w-[30%] lg:w-[19%]" data-testid="campaign-rail-placeholder" aria-hidden>
+              <ProductCardSkeleton />
+            </div>
+          ))
+          : campaign.map((p: any, i: number) => (
+            <div key={p.id} className="snap-start shrink-0 w-[46%] sm:w-[30%] lg:w-[19%]">
+              <ProductCard product={p} onAddToCart={addToCart} onToggleWishlist={toggleWishlist} onQuickView={openQuickView} isLiked={wishlist.has(p.id)} priority={top && i < 2} />
+            </div>
+          ))}
+      </div>
+    </section>
+  );
+
   const card = (p: any) => (
     // the rails are BELOW the hero: their photos load lazily (just before they scroll into view) and never compete with
     // the hero's three photos, the ones seen at once
@@ -136,6 +173,8 @@ const Home: React.FC = () => {
   return (
     <div className="bg-paper">
       <SEO title={String(t('home') ?? 'Home')} description={L('مكتبة دير شرف العلمية: قرطاسية، ألعاب تعليمية، مستلزمات مدرسية وهدايا مع توصيل لكل المحافظات.', 'Dair Sharaf Library: stationery, educational toys, school supplies and gifts.')} type="website" />
+
+      {fromAd && campaignRail(true)}
 
       {/* ============================ HERO ============================ */}
       <section className="relative overflow-hidden bg-ink-900 text-white">
@@ -189,7 +228,7 @@ const Home: React.FC = () => {
 
           {/* real products: one large card + two stacked — a grid, so no card covers another card's photo or price */}
           {/* fixed heights: the three boxes keep their size from the first paint (placeholder, photo, error) — no shift */}
-          <div className="relative min-w-0 grid grid-cols-[1.35fr_1fr] grid-rows-2 gap-3 sm:gap-4 h-[210px] sm:h-[400px] lg:h-[440px] xl:h-[480px]" data-testid="hero-picks">
+          <div className="relative min-w-0 grid grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] grid-rows-2 gap-3 sm:gap-4 h-[210px] sm:h-[400px] lg:h-[440px] xl:h-[480px]" data-testid="hero-picks">
             {/* placeholders only while the catalogue is on its way (none at all if no product has a photo) */}
             {!shownPicks.length && !list.length && [0, 1, 2].map((i) => (
               <div key={i} aria-hidden="true" data-testid="hero-pick-skeleton" className={`relative min-w-0 min-h-0 ${i === 0 ? 'row-span-2' : ''} rounded-[1.5rem] sm:rounded-[1.75rem] img-shimmer shadow-lift ring-1 ring-white/20`} />
@@ -226,6 +265,8 @@ const Home: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {!fromAd && campaignRail(false)}
 
       {/* ============================ VALUE STRIP ============================ */}
       <section className="border-b border-ink-900/[0.06] bg-white">
@@ -305,7 +346,7 @@ const Home: React.FC = () => {
       <section className="ds-container pb-12 sm:pb-16">
         <div className="relative overflow-hidden rounded-[2rem] bg-gradient-to-l from-gold-500 via-gold-400 to-gold-300 text-ink-900 px-6 sm:px-12 py-10 sm:py-14">
           <div className="absolute inset-0 opacity-20 bg-paper-grain [background-size:16px_16px]" aria-hidden />
-          <img src="/images/categories/bags.png" alt="" className="absolute -bottom-6 end-2 sm:end-10 w-40 sm:w-72 drop-shadow-2xl" loading="lazy" />
+          <img src="/images/categories/bags-576.webp" alt="" className="absolute -bottom-6 end-2 sm:end-10 w-40 sm:w-72 drop-shadow-2xl" loading="lazy" />
           <div className="relative max-w-xl">
             <div className="text-[12.5px] font-bold uppercase tracking-wider text-ink-900/70 mb-2">{L('موسم العودة للمدارس', 'Back to school')}</div>
             <h2 className="font-heading font-bold text-[26px] sm:text-[38px] leading-tight">{L('جهّز الحقيبة كاملة من مكان واحد', 'Pack the whole school bag in one place')}</h2>

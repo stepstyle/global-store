@@ -13,6 +13,9 @@
 //  - reopened any time from the small floating button; the answer of the check is handed to the wheel, so opening it
 //    shows the wheel at once (no second request, no long "loading")
 //  - closable with the large X button, Escape or a click outside
+//  - a visitor who ARRIVED FROM AN AD (fbclid / utm… on the landing address, remembered for the tab: services/adVisit.ts)
+//    never gets it BY ITSELF: they came for a product, the page stays calm. The floating button stays (same pages as
+//    for everyone), so the wheel is one tap away; prizes, chances and the Worker's rules are unchanged
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as ReactRouterDOM from 'react-router-dom';
 import { useCart } from '../../App';
@@ -20,6 +23,7 @@ import type { SubmitDeps } from '../../services/orderSubmit';
 import { BACKEND_ENABLED } from '../../config/deployEnv';
 import { fetchWheelPublic, takePrefetchedWheelPublic, campaignFingerprint, markPopupSeenFor, popupSeenFor, forgetPopupSeen, campaignOverForPopup, isQuietPath, type WheelPublic } from '../../services/wheel';
 import WheelExperience from './WheelExperience';
+import { isAdVisit } from '../../services/adVisit';
 
 const { useLocation } = ReactRouterDOM as any;
 // the small floating button is also hidden where it would cover the price / quantity (found on phones)
@@ -83,9 +87,10 @@ export default function WheelPopup() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // by itself: any page except the quiet ones, once per campaign, never over another window
+  // by itself: any page except the quiet ones, once per campaign, never over another window — and never for an ad visitor
+  const fromAd = useMemo(() => isAdVisit(), []);
   useEffect(() => {
-    if (!available || !pub || open || quiet) return undefined;
+    if (!available || !pub || open || quiet || fromAd) return undefined;
     const fp = campaignFingerprint(pub);
     if (popupSeenFor(fp)) return undefined;
     const t = window.setTimeout(() => {
@@ -94,7 +99,7 @@ export default function WheelPopup() {
       setOpen(true);
     }, blockedTick ? BLOCKED_RECHECK_MS : AUTO_OPEN_MS);
     return () => window.clearTimeout(t);
-  }, [available, pub, open, quiet, blockedTick]);
+  }, [available, pub, open, quiet, blockedTick, fromAd]);
 
   // the order flow is never covered: going to checkout (or sign-in / admin) closes the popup
   useEffect(() => { if (quiet && open) setOpen(false); }, [quiet, open]);
@@ -128,7 +133,7 @@ export default function WheelPopup() {
     <>
       {!open && !quiet && available === true && !FAB_HIDDEN_PATHS.some((re) => re.test(path)) && (
         <button
-          type="button" onClick={() => setOpen(true)} data-testid="wheel-fab"
+          type="button" onClick={() => setOpen(true)} data-testid="wheel-fab" data-ad-visit={fromAd ? '1' : '0'}
           className="fixed bottom-24 start-4 z-[60] flex min-h-[44px] items-center gap-2 rounded-full border border-gold-200 bg-paper-50/95 px-3.5 py-2 text-sm font-black text-ink-900 shadow-lift backdrop-blur focus:outline-none focus-visible:ring-4 focus-visible:ring-gold-300"
           aria-label={isAR ? 'افتح دولاب الحظ' : 'Open the lucky wheel'}
         >

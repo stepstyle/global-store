@@ -8,7 +8,7 @@ import Footer from './components/Footer';
 import CartDrawer from './components/CartDrawer';
 import QuickViewModal from './components/QuickViewModal';
 import CookieBanner from './components/CookieBanner';
-import ShopAssistant from './components/ShopAssistant';
+import { rememberAdVisit } from './services/adVisit';
 import InfoPage from './pages/InfoPage';
 import { ToastContainer } from './components/Toast';
 import { addToast, removeToast as removeQueuedToast } from './services/toastQueue';
@@ -25,10 +25,16 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { doc, getDoc, getFirestore } from 'firebase/firestore';
 
 // Lazy Load Pages
-import Account from './pages/Account';
 import { WHEEL_ENABLED, prefetchWheelPublic } from './services/wheel';
 import { BACKEND_ENABLED } from './config/deployEnv';
-import { metaEvents } from './services/tracking';
+import { metaEvents, trackRoute } from './services/tracking';
+// an arrival from an ad (fbclid / utm…) is remembered for this tab BEFORE the router changes the address
+if (typeof window !== 'undefined') rememberAdVisit();
+const Account = React.lazy(() => import('./pages/Account'));
+const Campaign = React.lazy(() => import('./pages/Campaign'));
+// the shopping assistant (about a quarter of the old start-up script) loads AFTER the page: its button appears once the
+// page has loaded and the browser is idle, so it never competes with the products and photos the visitor came for
+const ShopAssistant = React.lazy(() => import('./components/ShopAssistant'));
 const Home = React.lazy(() => import('./pages/Home'));
 const Shop = React.lazy(() => import('./pages/Shop'));
 const Offers = React.lazy(() => import('./pages/Offers'));
@@ -67,6 +73,8 @@ const ScrollToTop: React.FC = () => {
   useEffect(() => {
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
   }, [pathname, search]);
+  // one Google Analytics page view per page (does nothing before cookie consent / outside production)
+  useEffect(() => { trackRoute(); }, [pathname]);
   return null;
 };
 
@@ -129,7 +137,25 @@ const generateCartItemId = (product: Product, selectedVariant?: any) => {
 // =========================================================
 // ✅ Main App Component
 // =========================================================
+/** true once the page has loaded and the browser had an idle moment (at the latest 4 s after load) */
+function useAfterLoadIdle(): boolean {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let done = false; let t: number | undefined; let idle: number | undefined;
+    const go = () => { if (!done) { done = true; setReady(true); } };
+    const afterLoad = () => {
+      const w = window as any;
+      if (typeof w.requestIdleCallback === 'function') idle = w.requestIdleCallback(go, { timeout: 4000 });
+      else t = window.setTimeout(go, 1200);
+    };
+    if (document.readyState === 'complete') afterLoad(); else window.addEventListener('load', afterLoad, { once: true });
+    return () => { done = true; window.removeEventListener('load', afterLoad); if (t) window.clearTimeout(t); if (idle && (window as any).cancelIdleCallback) (window as any).cancelIdleCallback(idle); };
+  }, []);
+  return ready;
+}
+
 const App: React.FC = () => {
+  const assistantReady = useAfterLoadIdle();
   const [products, setProducts] = useState<Product[]>([]);
   const [catalogError, setCatalogError] = useState(false);
   // initialised from storage synchronously: the save effect below can never overwrite a saved cart with []
@@ -405,7 +431,7 @@ const App: React.FC = () => {
           <QuickViewModal product={quickViewProduct} isOpen={!!quickViewProduct} onClose={() => setQuickViewProduct(null)} />
           <CookieBanner />
           {WheelPopup && <Suspense fallback={null}><WheelPopup /></Suspense>}
-          <ShopAssistant />
+          {assistantReady && <Suspense fallback={null}><ShopAssistant /></Suspense>}
           {/* Toast System (restored: removed by mistake in 1bf3d27, so every showToast was invisible) */}
           <ToastContainer toasts={toasts} onClose={removeToast} closeLabel={language === 'ar' ? 'إغلاق' : 'Close'} />
 
@@ -427,6 +453,7 @@ const App: React.FC = () => {
                 <Route path="/account" element={<Account />} />
                 <Route path="/shop" element={<Shop />} />
                 <Route path="/offers" element={<Offers />} />
+                <Route path="/campaign" element={<Campaign />} />
                 <Route path="/cart" element={<Cart />} />
                 <Route path="/wishlist" element={<Wishlist />} />
                 <Route path="/login" element={<Login />} />

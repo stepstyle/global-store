@@ -10,7 +10,7 @@
 //         segment the wheel stopped on, no scroll, not covered, 48 px X, confetti only when motion is allowed; shown ONCE
 //         (reopened popup: the result box only), the prize kept (checkout); animation frames measured
 //   WU15  "حظ أوفر" -> a kind window, no word of a prize, "متابعة التسوق" (phone + desktop)
-//   WU16  the visitor of an AD: straight onto a product (utm / fbclid, Facebook / Instagram in-app browser), empty
+//   WU16  (changed by fix/conversion-ux: an ad visitor is NOT shown the popup by itself; the button opens it) the visitor of an AD: straight onto a product (utm / fbclid, Facebook / Instagram in-app browser), empty
 //         storage -> the popup by itself, READY to spin, from the early check of the page (ONE request); the same
 //         campaign paused and resumed does not reopen it; ended, then a NEW one with the same prizes (new start) -> once;
 //         paused and resumed with changed terms -> once; web storage REFUSED -> the page works, the popup opens once
@@ -309,7 +309,7 @@ export function buildPopupScenarios(h) {
       }
     }],
 
-    ['WU16', 'AD VISITOR: a product link with utm/fbclid opened in a Facebook / Instagram in-app browser (iPhone SE), empty storage -> the popup by itself, READY to spin (button enabled, no loading), ONE request; a visitor who saw the PREVIOUS campaign gets a NEW one with the same prizes (new start) once; the same campaign paused then resumed: not again; web storage REFUSED -> the page works, the popup opens once, not on the next pages', async (t) => {
+    ['WU16', 'AD VISITOR (fix/conversion-ux): a product link with utm/fbclid in a Facebook / Instagram in-app browser (iPhone SE), empty storage -> the campaign is checked ONCE (early, from the page) but the popup does NOT open by itself — not on the product, not on the next pages of that tab; the floating button opens it READY to spin. A NORMAL visitor (new tab, no ad tag): unchanged — opens by itself once; previous campaign / paused then resumed / new campaign with the same prizes / changed terms as before; web storage REFUSED -> the page works (ad: no popup; normal: once, not on the next pages)', async (t) => {
       await hook(t);
       await ctx.setCampaign(PRIZES);
       const ready = `(() => { const b = document.querySelector('[data-testid=wheel-popup] [data-testid=wheel-spin]'); return !!b && !b.disabled && !!document.querySelector('[data-testid=wheel-popup] [data-testid=wheel-dial]'); })()`;
@@ -318,24 +318,44 @@ export function buildPopupScenarios(h) {
         ['fb-ios', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22F76 [FBAN/FBIOS;FBAV/512.0.0.41.106;FBDV/iPhone15,2;FBMD/iPhone;FBSN/iOS;FBSV/18.5;FBLC/ar_AR]'],
         ['ig-android', 'Mozilla/5.0 (Linux; Android 14; SM-A546E; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/155.0.0.0 Mobile Safari/537.36 Instagram 400.0.0.27.80 Android'],
       ];
-      await viewport(t, 375, 667, true);
       const times = [];
       for (const [tag, ua] of UAS) {
-        await t.send('Emulation.setUserAgentOverride', { userAgent: ua });
-        await fresh(t);
-        await go(t, '#/product/p-simple', AD);
-        await t.waitFor(ready, 15_000, `ready to spin on the ad's product page (${tag})`);
-        const s = await t.evaluate(`({ seen: window.__wheelSeen, calls: window.__wheelPublicCalls, early: typeof window.__wheelPublicEarly !== 'undefined', hash: location.hash, product: !!document.querySelector('[data-testid=product-price-block]') || document.body.innerText.length > 100 })`);
-        assert.equal(s.calls, 1, `ONE campaign request (${tag}): ${s.calls}`);
-        assert.equal(s.early, true, 'the check started from the page itself (index.html), not after the app code');
-        assert.equal(s.seen.loading ?? null, null, 'no "loading" state');
-        assert.ok(s.hash.startsWith('#/product/p-simple'), `still on the product (${s.hash})`);
-        assert.ok(s.product, 'the product page is there under the popup');
-        times.push(`${tag}: ready at ${s.seen.popup} ms`);
-        await shot(t, `wu16-${tag}-ad-product`, { full: false });
-        await closePopup(t);
+        // every ad visitor in its OWN tab (the ad arrival is remembered per tab)
+        const ta = await ctx.openTab();
+        try {
+          await hook(ta);
+          await viewport(ta, 375, 667, true);
+          await ta.send('Emulation.setUserAgentOverride', { userAgent: ua });
+          await fresh(ta);
+          await go(ta, '#/product/p-simple', AD);
+          await ta.waitFor(`(window.__wheelPublicCalls || 0) >= 1 && document.body.innerText.length > 100`, 15_000, `campaign checked on the ad's product page (${tag})`);
+          await sleep(4_000);
+          const s = await ta.evaluate(`({ calls: window.__wheelPublicCalls, early: typeof window.__wheelPublicEarly !== 'undefined', hash: location.hash, popup: ${popup}, adFlag: sessionStorage.getItem('ad_visit_v1') })`);
+          assert.equal(s.calls, 1, `ONE campaign request (${tag}): ${s.calls}`);
+          assert.equal(s.early, true, 'the check started from the page itself (index.html), not after the app code');
+          assert.equal(s.popup, false, `no popup by itself over the ad's product (${tag})`);
+          assert.equal(s.adFlag, '1', 'the ad arrival is remembered for this tab');
+          assert.ok(s.hash.startsWith('#/product/p-simple'), `still on the product (${s.hash})`);
+          await shot(ta, `wu16-${tag}-ad-product-calm`, { full: false });
+          // the next page of the same tab (no tag in the address any more): still calm, the button is there
+          await ta.evaluate(`location.hash = '#/shop'; true`);
+          await ta.waitFor(`!!document.querySelector('[data-testid=wheel-fab]')`, 15_000, `wheel button on the shop (${tag})`);
+          await sleep(2_500);
+          assert.equal(await ta.evaluate(popup), false, `no popup by itself on the next page either (${tag})`);
+          const t0 = Date.now();
+          await ta.evaluate(`document.querySelector('[data-testid=wheel-fab]').click(); true`);
+          await ta.waitFor(ready, 10_000, `the button opens it ready to spin (${tag})`);
+          times.push(`${tag}: ready ${Date.now() - t0} ms after the tap`);
+          await shot(ta, `wu16-${tag}-opened-by-button`, { full: false });
+          await closePopup(ta);
+        } finally { await ta.close(); }
       }
-      await t.send('Emulation.setUserAgentOverride', { userAgent: '' }).catch(() => {});
+      // a NORMAL visitor (this tab: no ad tag): unchanged rules
+      await viewport(t, 375, 667, true);
+      await fresh(t);
+      await go(t, '#/product/p-simple');
+      await t.waitFor(ready, 15_000, 'normal visitor: the popup by itself, ready to spin');
+      await closePopup(t);
       // a visitor of the previous campaign (flag kept): the same campaign paused then resumed -> NOT again
       await ctx.setCampaign(PRIZES, { active: false });
       await go(t, '#/shop');
@@ -345,15 +365,13 @@ export function buildPopupScenarios(h) {
       await go(t, '#/product/p-simple');
       await sleep(3_000);
       assert.equal(await t.evaluate(popup), false, 'the same campaign resumed: not again');
-      // …the campaign ENDS (this visitor sees it over), then a NEW campaign with the SAME prizes (a new start date) -> once.
-      // The deployed Worker (d6cdba21) names no campaign in /wheel/public, so "over" is what tells the browser a new one
-      // may open; a pause (above) is not
+      // …the campaign ENDS (this visitor sees it over), then a NEW campaign with the SAME prizes (a new start date) -> once
       await ctx.setCampaign(PRIZES, { endsAt: '2026-01-15T00:00:00Z' });
       await go(t, '#/shop');
       await sleep(2_500);
       assert.equal(await t.evaluate(popup), false, 'ended: nothing');
       await ctx.setCampaign(PRIZES, { startsAt: '2026-02-01T00:00:00Z' });
-      await go(t, '#/product/p-simple', AD);
+      await go(t, '#/product/p-simple');
       await t.waitFor(ready, 15_000, 'a new campaign with the same prizes opens it once');
       await closePopup(t);
       await go(t, '#/');
@@ -367,23 +385,32 @@ export function buildPopupScenarios(h) {
       await go(t, '#/product/p-simple');
       await t.waitFor(ready, 15_000, 'paused then resumed with changed terms: opens once');
       await closePopup(t);
-      // web storage refused (cookies / site data blocked): the page works, the popup opens ONCE in this visit
-      const t2 = await ctx.openTab();
-      try {
-        await hook(t2);
-        await t2.send('Page.addScriptToEvaluateOnNewDocument', { source: "(() => { const boom = () => { throw new DOMException('The operation is insecure.', 'SecurityError'); }; for (const k of ['getItem', 'setItem', 'removeItem', 'clear', 'key']) Storage.prototype[k] = boom; })();" });
-        await viewport(t2, 375, 667, true);
-        await go(t2, '#/product/p-simple', AD);
-        await t2.waitFor(ready, 20_000, 'storage refused: the popup still opens');
-        assert.ok(await t2.evaluate(`document.body.innerText.length > 200`), 'the page is not blank');
-        await shot(t2, 'wu16-storage-refused', { full: false });
-        await closePopup(t2);
-        for (const hh of ['#/', '#/shop', '#/product/p-simple']) {
-          await t2.evaluate(`location.hash = '${hh}'; true`);
-          await sleep(1_200);
-          assert.equal(await t2.evaluate(popup), false, `storage refused: not reopened on ${hh}`);
-        }
-      } finally { await t2.close(); }
+      // web storage refused (cookies / site data blocked)
+      const REFUSE = "(() => { const boom = () => { throw new DOMException('The operation is insecure.', 'SecurityError'); }; for (const k of ['getItem', 'setItem', 'removeItem', 'clear', 'key']) Storage.prototype[k] = boom; })();";
+      for (const [label, q] of [['ad', AD], ['normal', '']]) {
+        const t2 = await ctx.openTab();
+        try {
+          await hook(t2);
+          await t2.send('Page.addScriptToEvaluateOnNewDocument', { source: REFUSE });
+          await viewport(t2, 375, 667, true);
+          await go(t2, '#/product/p-simple', q);
+          if (label === 'ad') {
+            await t2.waitFor(`(window.__wheelPublicCalls || 0) >= 1 && document.body.innerText.length > 200`, 20_000, 'storage refused (ad): the page works');
+            await sleep(3_000);
+            assert.equal(await t2.evaluate(popup), false, 'storage refused (ad): no popup by itself');
+          } else {
+            await t2.waitFor(ready, 20_000, 'storage refused (normal): the popup still opens');
+            assert.ok(await t2.evaluate(`document.body.innerText.length > 200`), 'the page is not blank');
+            await shot(t2, 'wu16-storage-refused', { full: false });
+            await closePopup(t2);
+          }
+          for (const hh of ['#/', '#/shop', '#/product/p-simple']) {
+            await t2.evaluate(`location.hash = '${hh}'; true`);
+            await sleep(1_200);
+            assert.equal(await t2.evaluate(popup), false, `storage refused (${label}): not (re)opened on ${hh}`);
+          }
+        } finally { await t2.close(); }
+      }
       console.log(`    [WU16 times] ${times.join(' | ')}`);
     }],
   ];

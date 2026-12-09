@@ -74,8 +74,9 @@ const CookieBanner: React.FC = () => {
     if (choice === 'accepted') loadTracking();
     if (choice === 'accepted' || choice === 'declined') return;
 
-    // تأخير الظهور قليلاً ليعطي فرصة للمحتوى الأساسي بالتحميل
-    const id = window.setTimeout(() => setShow(true), 2500);
+    // asked AT ONCE (the same two choices, same storage key): the old 2.5 s wait — on top of a slow start-up — meant most
+    // ad visitors had scrolled away or left before they were asked. Nothing loads before the visitor accepts.
+    const id = window.setTimeout(() => setShow(true), 0);
     return () => window.clearTimeout(id);
   }, []);
 
@@ -103,6 +104,7 @@ const CookieBanner: React.FC = () => {
   return (
     <div
       role="region"
+      data-testid="cookie-bar"
       aria-label={language === 'ar' ? 'ملفات تعريف الارتباط' : 'Cookies'}
       aria-live="polite"
       className={[

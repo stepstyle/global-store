@@ -5,11 +5,35 @@
 
 import { IS_LIVE } from '../config/deployEnv.ts';
 import { createMetaEvents, browserStore, type MetaCall } from './metaEvents.ts';
+import { gaPageView } from './gaPage.ts';
 
 const GA_MEASUREMENT_ID = 'G-E4P313LDJ0';
 const META_PIXEL_ID = '406363479141487';
 
 let loaded = false;
+
+// Google Analytics page views (the site is ONE page with #/routes: GA's automatic page view saw only the FIRST page of a
+// visit). Sent by hand: the first one when tracking loads, then one per route change (trackRoute(), called by the router
+// in App.tsx — React Router changes the address with pushState, which fires no hashchange). Before consent / on a
+// non-production build `gaLive` stays false and trackRoute() does nothing at all.
+let gaLive = false;
+let lastGaPage = '';
+function sendGaPage(): void {
+  if (!gaLive || typeof window === 'undefined') return;
+  try { // a page view can never break the page or the other tracking calls
+    const w = window as any;
+    const pv = gaPageView(String(window.location?.href || ''), String(document.title || ''));
+    if (!pv || pv.page_location === lastGaPage || typeof w.gtag !== 'function') return;
+    lastGaPage = pv.page_location;
+    w.gtag('event', 'page_view', pv);
+  } catch { /* no page view */ }
+}
+/** a route change in the app: one GA page view for the new page (nothing before consent) */
+export function trackRoute(): void {
+  if (!gaLive || typeof window === 'undefined') return;
+  // a moment later, so the new page has set its title
+  window.setTimeout(sendGaPage, 350);
+}
 
 export function loadTracking(): void {
   // 🛡️ Deploy guard: previews / local builds never load Google Analytics or the Meta Pixel (compile-time constant:
@@ -23,7 +47,11 @@ export function loadTracking(): void {
   w.dataLayer = w.dataLayer || [];
   w.gtag = w.gtag || function gtag() { w.dataLayer.push(arguments); };
   w.gtag('js', new Date());
-  w.gtag('config', GA_MEASUREMENT_ID);
+  // page views by hand (see sendGaPage above), with a readable address (https://dairsharaf.com/product/p-… instead of
+  // /#/product/…). Only ever reached after consent.
+  w.gtag('config', GA_MEASUREMENT_ID, { send_page_view: false });
+  gaLive = true;
+  sendGaPage();
   const ga = document.createElement('script');
   ga.async = true;
   ga.src = `https://www.googletagmanager.com/gtag/js?id=${GA_MEASUREMENT_ID}`;

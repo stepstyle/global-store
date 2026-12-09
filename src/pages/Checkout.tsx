@@ -647,10 +647,9 @@ const Checkout: React.FC = () => {
     const nextErr: Record<string, string> = {};
     const currentEmail = safeTrim(email || user?.email || '');
 
-    // with the Google rule the e-mail comes from the Google account at "confirm order" (typed one wins if given)
-    if (!isLoggedIn && !currentEmail && !ORDER_SIGN_IN_GOOGLE) {
-      nextErr.email = tr('البريد الإلكتروني مطلوب للضيوف', 'Email is required for guests');
-    } else if (currentEmail && (!emailRegex.test(currentEmail) || currentEmail.length > ORDER_LIMITS.emailMax || !ORDER_EMAIL_RE.test(currentEmail))) {
+    // the e-mail is OPTIONAL for everyone (guests included): the order, its confirmation page, tracking (code + phone) and
+    // the owner's contact all work without it — it only adds status e-mails. A typed address must still be valid.
+    if (currentEmail && (!emailRegex.test(currentEmail) || currentEmail.length > ORDER_LIMITS.emailMax || !ORDER_EMAIL_RE.test(currentEmail))) {
       nextErr.email = tr('البريد الإلكتروني غير صحيح', 'Invalid email');
     }
 
@@ -1125,7 +1124,7 @@ const Checkout: React.FC = () => {
                   <div className="md:col-span-2">
                     <label className="block text-xs font-black uppercase tracking-widest text-slate-500 mb-2 ms-1">
                       {tt('emailAddress', 'البريد الإلكتروني', 'Email Address')}
-                      {!isLoggedIn && <span className="text-red-500">*</span>}
+                      <span className="ms-1 normal-case tracking-normal font-bold text-slate-400" data-testid="email-optional">{tr('(اختياري)', '(optional)')}</span>
                     </label>
 
                     <div className="relative">
@@ -1136,7 +1135,8 @@ const Checkout: React.FC = () => {
                         type="email"
                         inputMode="email"
                         autoComplete="email"
-                        placeholder={isLoggedIn ? 'name@example.com (اختياري)' : 'name@example.com'}
+                        placeholder="name@example.com"
+                        data-testid="checkout-email"
                         className={inputClass(!!errors.email) + ' pl-12 pr-4 rtl:pl-4 rtl:pr-12'}
                         dir="ltr"
                       />
@@ -1144,8 +1144,8 @@ const Checkout: React.FC = () => {
 
                     <p className="mt-1.5 ms-1 text-[11px] font-bold text-slate-400">
                       {isLoggedIn
-                        ? 'إذا تركته فارغًا سيتم استخدام بريد الحساب المسجل.'
-                        : 'مطلوب لإرسال تأكيد الطلب ومتابعة الحالة.'}
+                        ? tr('إذا تركته فارغًا سيتم استخدام بريد الحساب المسجل.', 'Left empty: your account e-mail is used.')
+                        : tr('اختياري: لتصلك تحديثات حالة الطلب على بريدك. سنتواصل معك على رقم الهاتف.', 'Optional: for order-status e-mails. We contact you by phone.')}
                     </p>
 
                     {errors.email && (
