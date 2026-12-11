@@ -4,7 +4,7 @@ import path from 'path';
 import { resolveDeployEnv, stripTracking, SANDBOX_ENV_PREFIX } from './scripts/deploy-env.mjs';
 import { firebaseEnvGuard, STAGING_ENV_DIR } from './tools/firebase-env-guard.ts';
 import { wheelEarlyScript } from './scripts/wheel-early.mjs';
-import { productEarlyScript, publicFirebaseIds } from './scripts/product-early.mjs';
+import { productEarlyScript, catalogueEarlyScript, publicFirebaseIds, fontPreloadsNotOnProduct } from './scripts/product-early.mjs';
 import { readFileSync } from 'fs';
 
 export default defineConfig(({ mode }) => {
@@ -35,13 +35,21 @@ export default defineConfig(({ mode }) => {
   });
   // an ad / shared link to a product: that product is asked for from the page's first lines too (production builds
   // only; the public project id + web key are read from src/services/firebase.ts exactly like scripts/check-guard.mjs)
+  // + the catalogue (any other landing): one plain GET, also from the page's first lines (src/services/catalogueEarly.ts)
+  const earlyIds = isLive ? publicFirebaseIds(readFileSync(path.resolve(__dirname, 'src/services/firebase.ts'), 'utf8')) : null;
   const productEarly = isLive
-    ? productEarlyScript({ deployEnv, ids: publicFirebaseIds(readFileSync(path.resolve(__dirname, 'src/services/firebase.ts'), 'utf8')) })
+    ? productEarlyScript({ deployEnv, ids: earlyIds }) + catalogueEarlyScript({ deployEnv, ids: earlyIds })
     : '';
   const productEarlyHtml = (): Plugin => ({
     name: 'product-early-read',
     transformIndexHtml: (html) => (productEarly ? html.replace('<meta charset="UTF-8" />', `<meta charset="UTF-8" />
     ${productEarly}`) : html),
+  });
+  // the first-screen font preloads of index.html: not on a product link (scripts/product-early.mjs). 'post' = on the
+  // final html, with Vite's hashed /assets/ addresses (the same files src/fonts.css uses)
+  const fontPreloadHtml = (): Plugin => ({
+    name: 'font-preload-not-on-product',
+    transformIndexHtml: { order: 'post', handler: (html) => fontPreloadsNotOnProduct(html) },
   });
 
   return {
@@ -57,6 +65,7 @@ export default defineConfig(({ mode }) => {
       // both insert right after <meta charset>: the product one first, so the wheel's request stays the page's FIRST
       productEarlyHtml(),
       wheelEarlyHtml(),
+      fontPreloadHtml(),
     ],
     define: { __DEPLOY_ENV__: JSON.stringify(deployEnv), __WHEEL_MODE__: JSON.stringify(wheelMode) },
     // sandbox: no VITE_* value is exposed to the client bundle (local-test values are validated by firebaseEnvGuard)
@@ -72,6 +81,9 @@ export default defineConfig(({ mode }) => {
       outDir: 'dist',
       sourcemap: false,
       chunkSizeWarningLimit: 1000, // بدل 500 الافتراضية
+      // the fonts (src/fonts.css) are always separate files: inlined as base64 they would sit inside the first CSS file
+      // that the page waits for. Everything else keeps Vite's default (inline below 4 KB).
+      assetsInlineLimit: (file: string) => (file.endsWith('.woff2') ? false : undefined),
     },
   };
 });

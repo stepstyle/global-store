@@ -143,8 +143,14 @@ const ShopAssistant: React.FC = () => {
     // a new viewport: measure the round button again
     const onResize = () => { if (lift.mode !== 'button') setLift({ y: 0, mode: 'button' }); else onMove(); };
     window.addEventListener('resize', onResize);
-    const t = window.setInterval(onMove, 1500); // content that loads in under a still button
-    return () => { window.removeEventListener('scroll', onMove); window.removeEventListener('resize', onResize); window.clearInterval(t); if (frame) window.clearTimeout(frame); };
+    // content that loads in under a still button: checked a few times after each page change and after each tap (a
+    // drawer, a bar, a dialog), then it rests. (An endless 1.5 s check cost the most JavaScript time of the whole home
+    // page on a throttled phone: each check hit-tests up to 20 points, and every hit test forces a layout.)
+    const timers = [400, 1200, 2500, 5000, 9000].map((ms) => window.setTimeout(onMove, ms));
+    let tapTimer = 0;
+    const onTap = () => { window.clearTimeout(tapTimer); tapTimer = window.setTimeout(onMove, 450); };
+    window.addEventListener('click', onTap, { passive: true, capture: true });
+    return () => { window.removeEventListener('scroll', onMove); window.removeEventListener('resize', onResize); window.removeEventListener('click', onTap, { capture: true } as any); timers.forEach((x) => window.clearTimeout(x)); window.clearTimeout(tapTimer); if (frame) window.clearTimeout(frame); };
   }, [open, lift, pathname]);
 
   // the owner's confirmed services / hours: read once, when the panel is first opened

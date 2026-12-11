@@ -5,6 +5,7 @@ import './config/safeStorage';
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import './fonts.css';
 import './index.css';
 import { stashReviewToken } from './services/reviewLink';
 

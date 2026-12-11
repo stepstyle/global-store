@@ -4,7 +4,8 @@ import { initializeFirestore, connectFirestoreEmulator, type Firestore } from 'f
 import { getAuth, connectAuthEmulator, type Auth } from 'firebase/auth';
 import { resolveFirebaseTarget, FirebaseTargetError, type FirebaseWebConfig, type FirebaseTarget } from './firebaseTarget';
 import { requireLive } from '../config/deployEnv';
-import { startEarlyProduct } from './productEarly';
+import { startEarlyProduct, landingProductId } from './productEarly';
+import { startEarlyCatalogue } from './catalogueEarly';
 
 declare const __DEPLOY_ENV__: 'production' | 'sandbox' | 'local-test';
 
@@ -252,14 +253,17 @@ if (isBrowser()) void firestoreLite()?.catch(() => {});
 
 // An ad / shared link straight to a product: that ONE product is read now, on its own (services/productEarly.ts), so
 // its page can show before the whole catalogue arrives. Same project and target as the catalogue read above.
+// The catalogue itself is asked for now as well, as ONE plain GET (services/catalogueEarly.ts: no CORS preflight; taken
+// over from index.html in a production build) — the Lite read above stays the fallback.
 if (isBrowser() && isFirebaseInitialized && activeTarget) {
   const t = activeTarget;
-  startEarlyProduct(
-    t.kind === 'emulator'
-      ? { kind: 'emulator', projectId: t.config.projectId, host: t.firestore.host, port: t.firestore.port }
-      : { kind: 'cloud', projectId: t.config.projectId, apiKey: t.config.apiKey },
-    window.location.hash,
-  );
+  const early = t.kind === 'emulator'
+    ? { kind: 'emulator' as const, projectId: t.config.projectId, host: t.firestore.host, port: t.firestore.port }
+    : { kind: 'cloud' as const, projectId: t.config.projectId, apiKey: t.config.apiKey };
+  startEarlyProduct(early, window.location.hash);
+  // not on a product link: there the product's own document, code and photo come first (measured: an early catalogue
+  // download delayed the product page's buy bar by ~1 s); the catalogue is then read the usual way
+  if (!landingProductId(window.location.hash)) startEarlyCatalogue(early);
 }
 
 /** ✅ Safe getters */

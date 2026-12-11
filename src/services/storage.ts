@@ -23,6 +23,7 @@ import {
   runTransaction,
 } from 'firebase/firestore';
 import { saveProductGuarded } from './stockMerge';
+import { takeEarlyCatalogue } from './catalogueEarly';
 import { createProductsIfAbsent, ProductExistsError } from './csvImport';
 
 import {
@@ -223,6 +224,13 @@ export const db = {
   products: {
     getAll: async (): Promise<Product[]> => {
       if (firebaseReady()) {
+        // the fastest path, for the app's FIRST read only: the plain GET started at page start (catalogueEarly.ts — no
+        // CORS preflight, so one network wait instead of two). null (odd data, error, >1 page) -> the reads below.
+        const early = takeEarlyCatalogue();
+        if (early) {
+          const list = await early.catch(() => null);
+          if (list) return list;
+        }
         // the fast path: ONE REST request (Firestore Lite, see firebase.ts). Any problem (chunk not loaded, network,
         // a special Firestore value the full SDK must keep, e.g. a Timestamp an admin save would write back) -> the
         // usual full-SDK read below, unchanged

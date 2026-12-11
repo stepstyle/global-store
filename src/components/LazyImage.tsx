@@ -322,8 +322,11 @@ const LazyImage: React.FC<LazyImageProps> = ({
       className={`relative overflow-hidden ${containerClassName}`}
       style={{ ...clsStyle }}
     >
+      {/* the moving shimmer only while the photo is really on its way: a photo further down the page that is not asked
+          for yet keeps a STILL placeholder (same colour). Dozens of endless shimmers below the fold kept a phone's main
+          thread busy (measured on a throttled Android: ~1/3 of it, which delayed the hero photo and the cards) */}
       {!hasError && !isLoaded && (
-        <div className={`absolute inset-0 ${placeholderClassName}`} aria-hidden="true" data-img-placeholder="1" />
+        <div className={`absolute inset-0 ${placeholderClassName}${inView ? '' : ' img-shimmer-idle'}`} aria-hidden="true" data-img-placeholder={inView ? '1' : 'idle'} />
       )}
 
       {noSrc ? (
@@ -363,8 +366,11 @@ const LazyImage: React.FC<LazyImageProps> = ({
             setHasError(true);
             onError?.(e);
           }}
-          className={`w-full h-full block transition-opacity duration-500 ease-out ${
-            isLoaded ? 'opacity-100' : 'opacity-0'
+          // an eager (first-screen) photo is shown the moment the browser has it — no fade, no wait for a React
+          // re-render after onLoad (measured: the hero photo was painted ~3 s after it had loaded on a busy phone).
+          // The placeholder under it shows until then (an image not yet decoded paints nothing).
+          className={`w-full h-full block ${
+            derivedEager ? 'opacity-100' : `transition-opacity duration-500 ease-out ${isLoaded ? 'opacity-100' : 'opacity-0'}`
           } ${className}`}
           style={{ width: '100%', height: '100%', display: 'block', ...style }}
           {...imgProps}

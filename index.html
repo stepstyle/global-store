@@ -23,12 +23,13 @@
          catalogue read (Firestore REST, a CORS request): connections opened while the app's script still downloads -->
     <link rel="preconnect" href="https://res.cloudinary.com" />
     <link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Readex+Pro:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
+    <!-- the fonts are served from the site itself (src/fonts.css, src/assets/fonts; licence: public/fonts/OFL.txt): no
+         extra host to connect to. The three Arabic files of the first screen (heading, bold buttons, body text) are asked
+         for at once, so the first text is drawn in the final font: with the wider fallback font the hero headline and
+         buttons wrap onto extra lines and everything below jumped up ~100 px when the fonts arrived (measured CLS ~0.2). -->
+    <link rel="preload" href="/src/assets/fonts/readex-pro-arabic-var.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/src/assets/fonts/ibm-plex-sans-arabic-arabic-700.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/src/assets/fonts/ibm-plex-sans-arabic-arabic-400.woff2" as="font" type="font/woff2" crossorigin />
 
     <!-- Google Analytics and the Meta Pixel load only after the visitor accepts cookies: src/services/tracking.ts -->
     </head>

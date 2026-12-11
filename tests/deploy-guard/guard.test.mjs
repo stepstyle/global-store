@@ -127,7 +127,8 @@ await t('U03', 'stripTracking removes GA + Meta Pixel from the real index.html a
   const out = stripTracking(html);
   for (const m of ['googletagmanager.com', 'gtag(', 'fbq(', 'connect.facebook.net', 'dataLayer']) assert.ok(!out.includes(m), m);
   assert.ok(out.includes('<script type="module" src="/src/main.tsx"></script>'));
-  assert.ok(out.includes('<div id="root"></div>') && out.includes('fonts.googleapis.com/css2'));
+  // (the rest of the head is kept: e.g. the photo CDN preconnect; the fonts are no longer a third-party link)
+  assert.ok(out.includes('<div id="root"></div>') && out.includes('<link rel="preconnect" href="https://res.cloudinary.com" />'));
   assert.equal(stripTracking(out), out, 'idempotent');
 });
 

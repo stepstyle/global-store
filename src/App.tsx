@@ -30,6 +30,11 @@ import { BACKEND_ENABLED } from './config/deployEnv';
 import { metaEvents, trackRoute } from './services/tracking';
 // an arrival from an ad (fbclid / utm…) is remembered for this tab BEFORE the router changes the address
 if (typeof window !== 'undefined') rememberAdVisit();
+// the catalogue read starts NOW, while React still prepares the first screen, instead of after the first render
+// (the same read as always: storageDb.products.getAll, live prices and stock, no cache). The app's first
+// refreshProducts() takes this answer; every later refresh (admin saves…) reads again.
+let firstCatalogue: Promise<Product[]> | null = null;
+if (typeof window !== 'undefined') { firstCatalogue = storageDb.products.getAll(); firstCatalogue.catch(() => {}); }
 const Account = React.lazy(() => import('./pages/Account'));
 const Campaign = React.lazy(() => import('./pages/Campaign'));
 // the shopping assistant (about a quarter of the old start-up script) loads AFTER the page: its button appears once the
@@ -200,7 +205,9 @@ const App: React.FC = () => {
   // --- Core Actions (Enterprise Cart Logic) ---
   const refreshProducts = useCallback(async () => {
     try {
-      const data = await storageDb.products.getAll();
+      const early = firstCatalogue;
+      firstCatalogue = null;
+      const data = await (early ?? storageDb.products.getAll());
       setProducts(data || []);
       setCatalogError(false);
     } catch (e) {

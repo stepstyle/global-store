@@ -33,3 +33,37 @@ export function productEarlyScript({ deployEnv, ids }) {
     + `.then(function(r){return r.status===200?r.json():null}).catch(function(){return null})}`
     + '})()}catch(e){}</script>';
 }
+
+// The FONT PRELOADS of index.html (the three Arabic files of the first screen), asked for only when the page is NOT a
+// product link: on the home / campaign / shop pages the hero headline and buttons wrapped onto extra lines in the wider
+// fallback font and everything below jumped ~100 px at the font swap (CLS ~0.2); on a product link nothing jumps (CLS
+// ~0.01) and the 88 KB only delayed the product and its "add to cart" (~0.2 s, measured). Runs on the FINAL html (Vite's
+// hashed /assets/ addresses — in a build the hook sees Vite's __VITE_ASSET__…__ placeholders, which Vite turns into
+// those addresses everywhere in the page afterwards): the <link> tags become one inline script adding the same tags.
+const FONT_PRELOAD_RE = /[ \t]*<link rel="preload" href="([^"<>]+)" as="font" type="font\/woff2" crossorigin \/>\r?\n?/g;
+export function fontPreloadsNotOnProduct(html) {
+  const urls = [];
+  const out = html.replace(FONT_PRELOAD_RE, (m, u) => { urls.push(u); return ''; });
+  if (!urls.length || urls.some((u) => !/^(\/[\w./-]+\.woff2|__VITE_ASSET__[\w$]+__)$/.test(u))) return html;
+  const script = '<script>try{(function(){'
+    + `if(/^#\\/product\\//.test(location.hash||''))return;`
+    + `${JSON.stringify(urls)}.forEach(function(u){var l=document.createElement('link');l.rel='preload';l.as='font';l.type='font/woff2';l.crossOrigin='anonymous';l.href=u;document.head.appendChild(l)})`
+    + '})()}catch(e){}</script>';
+  return out.replace('</head>', `    ${script}\n  </head>`);
+}
+
+// The CATALOGUE, asked for by index.html too (src/services/catalogueEarly.ts takes it over once): every Firestore request
+// from Jordan waits ~2.7 s before its first byte, so it is sent while the app's script still downloads. A plain GET, no
+// credentials = no CORS preflight. Not on a product link: there the product's own document and photo go first (the app
+// asks for the catalogue itself a moment later, the same way). Production builds only, like the product read above.
+export function catalogueEarlyScript({ deployEnv, ids }) {
+  if (deployEnv !== 'production' || !ids) return '';
+  const { apiKey, projectId } = ids;
+  if (!/^[A-Za-z0-9_-]{10,100}$/.test(apiKey) || !/^[a-z0-9-]{1,64}$/.test(projectId)) return '';
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/products?pageSize=300&key=${apiKey}`;
+  return '<script>try{(function(){'
+    + `if(/^#\\/product\\//.test(location.hash||''))return;`
+    + `window.__catalogueEarly={projectId:${JSON.stringify(projectId)},r:fetch(${JSON.stringify(url)},{credentials:'omit',cache:'no-store'})`
+    + `.then(function(r){return r.status===200?r.json():null}).catch(function(){return null})}`
+    + '})()}catch(e){}</script>';
+}
