@@ -51,6 +51,21 @@ export function trackRoute(): void {
   window.setTimeout(() => { sendGaPage(); sendMetaPage(); }, 350);
 }
 
+let formGuard = false;
+/** forms without an action get the neutral action "/" when touched (see loadTracking); exported for tests */
+export function installFormGuard(): void {
+  if (formGuard || typeof window === 'undefined' || typeof (window as any).addEventListener !== 'function') return;
+  formGuard = true;
+  const neutral = (e: Event) => {
+    try {
+      const t = e.target as any;
+      const f = t && typeof t.closest === 'function' ? t.closest('form') : null;
+      if (f && !f.getAttribute('action')) f.setAttribute('action', '/');
+    } catch { /* never breaks the form */ }
+  };
+  for (const type of ['pointerdown', 'focusin', 'input', 'change', 'submit']) (window as any).addEventListener(type, neutral, true);
+}
+
 export function loadTracking(): void {
   // 🛡️ Deploy guard: previews / local builds never load Google Analytics or the Meta Pixel (compile-time constant:
   // the code below is removed from non-production bundles)
@@ -68,6 +83,11 @@ export function loadTracking(): void {
   w.gtag('config', GA_MEASUREMENT_ID, { send_page_view: false });
   gaLive = true;
   sendGaPage();
+  // GA "enhanced measurement" form events report the form's destination; a <form> without an action points at the CURRENT
+  // address, i.e. https://dairsharaf.com/#/review/<order>/<secret token> or #/order-success/<order> (audit 2026-12-15).
+  // Every form of the site submits in its own code (onSubmit + preventDefault), so a neutral action changes nothing for the
+  // visitor; it is set at the first touch, in the capture phase, before GA reads it.
+  installFormGuard();
   const ga = document.createElement('script');
   ga.async = true;
   ga.src = `https://www.googletagmanager.com/gtag/js?id=${GA_MEASUREMENT_ID}`;

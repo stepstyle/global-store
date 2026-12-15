@@ -59,8 +59,7 @@ const Footer: React.FC = () => {
     addressEn: 'Amman - Al Nozha Circle - Opposite Bank of Jordan',
     deliveryAr: 'من 12 ساعة إلى 48 ساعة لجميع محافظات الأردن',
     deliveryEn: '12 to 48 hours delivery across Jordan',
-    freeShippingAr: 'الشحن المجاني للطلبات فوق 20 دينار',
-    freeShippingEn: 'Free shipping for orders over 20 JOD',
+    // (no "free shipping over 20 JOD" text: the order Worker has no such rule — every order pays the delivery fee)
     paymentAr: 'الدفع: كاش أو تحويل عن طريق كليك',
     paymentEn: 'Payment: Cash or CliQ transfer',
     phoneDisplay: STORE_PHONE_LOCAL,

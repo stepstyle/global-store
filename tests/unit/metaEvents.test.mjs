@@ -3,9 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { createHash } from "node:crypto";
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-const { createMetaEvents, safeParams, CURRENCY } = await import('../../src/services/metaEvents.ts');
+const { createMetaEvents, safeParams, CURRENCY, sha256Hex, orderEventId } = await import('../../src/services/metaEvents.ts');
+const ORDER_EID = `order_${createHash('sha256').update('ORD-AB12CD-EF34GH').digest('hex')}`;
 
 const store = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), m }; };
 const setup = (over = {}) => { const calls = []; const local = store(); const session = store(); let t = 1000;
@@ -58,7 +60,7 @@ test('OrderPlaced (custom, NOT Purchase): once per order id ever; retries / repl
   const again = createMetaEvents({ sink: (c) => calls.push(c), local, session: store() });
   assert.equal(again.orderPlaced(ORDER), false, 'reload of the success page / other tab');
   assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0], { cmd: 'trackCustom', name: 'OrderPlaced', eventID: 'order_ORD-AB12CD-EF34GH',
+  assert.deepEqual(calls[0], { cmd: 'trackCustom', name: 'OrderPlaced', eventID: ORDER_EID,
     params: { content_ids: ['p-1795982783490-716'], content_type: 'product', contents: [{ id: 'p-1795982783490-716', quantity: 1, item_price: 28 }], num_items: 1, value: 31, currency: 'JOD', payment_method: 'cod' } });
   assert.ok(!calls.some((c) => c.name === 'Purchase'), 'the browser never sends Purchase');
 });
@@ -88,7 +90,7 @@ test('blocked storage: still one OrderPlaced per page; the eventID lets Meta de-
   const broken = { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } };
   const calls = []; const ev = createMetaEvents({ sink: (c) => calls.push(c), local: broken, session: broken });
   assert.equal(ev.orderPlaced(ORDER), true);
-  assert.equal(calls[0].eventID, 'order_ORD-AB12CD-EF34GH');
+  assert.equal(calls[0].eventID, ORDER_EID);
 });
 
 // tracking.ts imports deployEnv.ts (a class with a parameter property): run it in a child Node with full TS transform
@@ -114,4 +116,13 @@ test('CONSENT + BUILD: local / preview builds never reach the Pixel; without con
   assert.deepEqual(runTracking('production', null, 'declined'), { r: 'dropped', pixel: 0, recorded: 0 }, 'declined');
   const live = runTracking('production', null, 'accepted');
   assert.equal(live.r, 'sent'); assert.ok(live.pixel >= 1);
+});
+
+test('OrderPlaced event id = "order_" + SHA-256 of the order id: the order number never reaches Meta', () => {
+  for (const x of ['', 'abc', 'ORD-AB12CD-EF34GH', 'x'.repeat(55), 'y'.repeat(56), 'z'.repeat(64), 'z'.repeat(200), 'عربي ORD-1'])
+    assert.equal(sha256Hex(x), createHash('sha256').update(x, 'utf8').digest('hex'), JSON.stringify(x.slice(0, 12)));
+  assert.equal(orderEventId('ORD-AB12CD-EF34GH'), ORDER_EID);
+  const { ev, calls } = setup();
+  ev.orderPlaced(ORDER);
+  assert.equal(JSON.stringify(calls).includes('AB12CD'), false);
 });

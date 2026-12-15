@@ -86,3 +86,21 @@ test('GA page_location keeps utm_* / fbclid written after the # (and only those 
   assert.equal(G.isPrivateRoute('https://dairsharaf.com/#/review/ORD-1/TOKEN'), true);
   assert.equal(G.isPrivateRoute('https://dairsharaf.com/#/product/p-1'), false);
 });
+
+test('form guard: a touched <form> without an action gets "/" (GA form_destination never carries #/review/…); an existing action is kept', async () => {
+  fakeWindow('https://dairsharaf.com/#/review/ORD-AB12CD-EF34GH/SECRETTOKEN123');
+  const handlers = {};
+  window.addEventListener = (type, fn, capture) => { assert.equal(capture, true, 'capture phase: before GA reads the form'); (handlers[type] ||= []).push(fn); };
+  const T = await import(pathToFileURL(bundle('tracking.ts', 'mc5')).href);
+  T.installFormGuard(); T.installFormGuard();
+  assert.deepEqual(Object.keys(handlers).sort(), ['change', 'focusin', 'input', 'pointerdown', 'submit']);
+  assert.equal(handlers.focusin.length, 1, 'installed once');
+  const mkForm = (action) => { const attrs = action ? { action } : {}; return { attrs, getAttribute: (k) => attrs[k] ?? null, setAttribute: (k, v) => { attrs[k] = v; } }; };
+  const bare = mkForm(null), withAction = mkForm('/search');
+  handlers.focusin[0]({ target: { closest: () => bare } });
+  handlers.input[0]({ target: { closest: () => withAction } });
+  handlers.pointerdown[0]({ target: null });
+  handlers.submit[0]({ target: { closest: () => { throw new Error('odd node'); } } });
+  assert.equal(bare.attrs.action, '/');
+  assert.equal(withAction.attrs.action, '/search');
+});
