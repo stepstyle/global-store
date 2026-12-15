@@ -4,7 +4,7 @@ import { initializeFirestore, connectFirestoreEmulator, type Firestore } from 'f
 import { getAuth, connectAuthEmulator, type Auth } from 'firebase/auth';
 import { resolveFirebaseTarget, FirebaseTargetError, type FirebaseWebConfig, type FirebaseTarget } from './firebaseTarget';
 import { requireLive } from '../config/deployEnv';
-import { startEarlyProduct, landingProductId } from './productEarly';
+import { startEarlyProduct, landingProductId, type EarlyReadTarget } from './productEarly';
 import { startEarlyCatalogue } from './catalogueEarly';
 
 declare const __DEPLOY_ENV__: 'production' | 'sandbox' | 'local-test';
@@ -264,6 +264,15 @@ if (isBrowser() && isFirebaseInitialized && activeTarget) {
   // not on a product link: there the product's own document, code and photo come first (measured: an early catalogue
   // download delayed the product page's buy bar by ~1 s); the catalogue is then read the usual way
   if (!landingProductId(window.location.hash)) startEarlyCatalogue(early);
+}
+
+/** the plain-GET (Firestore REST) target of this build: the cloud project, or the local emulator in tests; null = no Firebase */
+export function restReadTarget(): EarlyReadTarget | null {
+  const t = activeTarget;
+  if (!isFirebaseInitialized || !t) return null;
+  return t.kind === "emulator"
+    ? { kind: "emulator", projectId: t.config.projectId, host: t.firestore.host, port: t.firestore.port }
+    : { kind: "cloud", projectId: t.config.projectId, apiKey: t.config.apiKey };
 }
 
 /** ✅ Safe getters */

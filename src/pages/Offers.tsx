@@ -6,6 +6,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { BadgePercent, ArrowLeft, ArrowRight, SlidersHorizontal } from 'lucide-react';
 import { useCart } from '../App';
 import SEO from '../components/SEO';
+import OfferTimerBanner from '../components/OfferTimerBanner';
 import ProductCard from '../components/ProductCard';
 import { ProductSkeletonGrid } from '../components/Skeleton';
 import { offerProducts } from '../services/recommendations';
@@ -83,6 +84,7 @@ const Offers: React.FC = () => {
               ? <>{offers.length} منتجًا بسعر مخفّض الآن — خصومات حتى <bdi dir="ltr">{maxPercent}%</bdi>. السعر القديم مشطوب والسعر الجديد هو ما تدفعه.</>
               : `${offers.length} products reduced right now — up to ${maxPercent}% off. The old price is struck through; the new one is what you pay.`}
           </p>
+          <OfferTimerBanner tone="dark" className="mt-4 max-w-2xl" />
         </div>
       </section>
 

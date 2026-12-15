@@ -22,6 +22,7 @@ export const PORTS = {
   probeInspector: 9332,
   vite: 3000, // the web app (Vite dev server, emulator mode) for the UI suite
   cdp: 9341, // headless Chrome DevTools endpoint for the UI suite
+  cdp2: 9342, // E2E_SUITE=timer: a SECOND headless Chrome (own profile) = another visitor's device
 };
 export const URLS = {
   order: `http://127.0.0.1:${PORTS.order}`,
@@ -47,6 +48,8 @@ export const FILES = {
   onDeliveryRules: resolve(WORKER_ROOT, '../../firebase/firestore.rules.on-delivery'),
   // E2E_RULES=on-delivery-final: the proposed final rules (no browser order create, no order read by number)
   onDeliveryFinalRules: resolve(WORKER_ROOT, '../../firebase/firestore.rules.on-delivery-final'),
+  // E2E_SUITE=timer: on-delivery-final + the siteSettings/offerTimer block (local proposal)
+  offerTimerRules: resolve(WORKER_ROOT, '../../firebase/firestore.rules.offer-timer'),
 };
 export const PLAN = {
   projectId: PROJECT_ID,

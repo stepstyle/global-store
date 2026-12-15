@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom';
 import { Gift, Truck, Wallet, ArrowLeft, ArrowRight } from 'lucide-react';
 import { useCart } from '../App';
 import SEO from '../components/SEO';
+import OfferTimerBanner from '../components/OfferTimerBanner';
 import ProductCard from '../components/ProductCard';
 import { ProductSkeletonGrid } from '../components/Skeleton';
 import { CAMPAIGN, campaignProducts } from '../config/campaign';
@@ -33,6 +34,7 @@ const Campaign: React.FC = () => {
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 ring-1 ring-white/15 px-3 py-1.5"><Truck size={14} /> {L('توصيل لكل المحافظات', 'Delivery across Jordan')}</span>
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 ring-1 ring-white/15 px-3 py-1.5"><Wallet size={14} /> {L('الدفع عند الاستلام', 'Cash on delivery')}</span>
           </div>
+          <OfferTimerBanner tone="dark" className="mt-3 max-w-2xl" />
         </div>
       </section>
 
