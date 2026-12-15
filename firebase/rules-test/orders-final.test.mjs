@@ -12,6 +12,8 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error('run inside firebase e
 const RULES = {
   live: readFileSync(new URL('../firestore.rules.on-delivery', import.meta.url), 'utf8'),
   final: readFileSync(new URL('../firestore.rules.on-delivery-final', import.meta.url), 'utf8'),
+  // the PROPOSED production file (on-delivery-final + the offer-timer block): must answer exactly like 'final'
+  proposed: readFileSync(new URL('../firestore.rules.offer-timer', import.meta.url), 'utf8'),
 };
 const OWNER = 'ownerUid000000000000000000001';
 const ADMIN = 'adminUid000000000000000000002';
@@ -174,13 +176,14 @@ async function seed(env) {
   });
 }
 
-for (const name of ['live', 'final']) {
-  for (const [label, expect, run] of CASES) {
-    test(`[${name}] ${expect[name] ? 'ALLOWED' : 'DENIED '} — ${label}`, async () => {
+for (const name of ['live', 'final', 'proposed']) {
+  for (const [label, expect0, run] of CASES) {
+    const ok = expect0[name === 'proposed' ? 'final' : name];
+    test(`[${name}] ${ok ? 'ALLOWED' : 'DENIED '} — ${label}`, async () => {
       const env = envs[name];
       await seed(env);
       const c = { guest: () => env.unauthenticatedContext().firestore(), as: (uid) => env.authenticatedContext(uid).firestore() };
-      await (expect[name] ? assertSucceeds : assertFails)(run(c));
+      await (ok ? assertSucceeds : assertFails)(run(c));
     });
   }
 }

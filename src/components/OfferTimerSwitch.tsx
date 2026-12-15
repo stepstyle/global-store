@@ -4,13 +4,13 @@
 // timer and keeps the old start untouched. Nothing here changes prices, discounts or the wheel.
 import React, { useEffect, useState } from 'react';
 import { doc, onSnapshot, setDoc, serverTimestamp, Timestamp } from 'firebase/firestore';
-import { getFirestoreDb, getFirebaseAuth } from '../services/firebase';
-import { CYCLE_HOURS, cycleInfo, formatLeft } from '../services/offerTimer';
+import { getFirestoreDb, getFirebaseAuth, restReadTarget } from '../services/firebase';
+import { CYCLE_HOURS, cycleInfo, formatLeft, fetchOfferTimerRead } from '../services/offerTimer';
 import { syncClock, trustedNow } from '../services/trustedClock';
 import { useCart } from '../App';
 import { checkIsAdmin } from './AdminGuard';
 
-type State = { loading: boolean; enabled: boolean; startedAtMs: number | null; error: string | null; saving: boolean };
+type State = { loading: boolean; enabled: boolean; startedAtMs: number | null; error: string | null; saving: boolean; unavailable?: boolean };
 
 // shown to store admins only (config/roles owner or admins/{uid}, the same sources as the rules)
 const OfferTimerSwitch: React.FC = () => {
@@ -35,16 +35,28 @@ const OfferTimerControl: React.FC = () => {
       setS((p) => ({ ...p, loading: false, error: 'قاعدة البيانات غير متصلة' }));
       return undefined;
     }
-    return onSnapshot(
-      doc(db, 'siteSettings', 'offerTimer'),
-      (snap) => {
-        const d = snap.exists() ? snap.data() : null;
-        // a pending local write has no server time yet: keep showing "…" until the server's value arrives
-        const ts = d?.startedAt instanceof Timestamp ? d.startedAt.toMillis() : null;
-        setS((p) => ({ ...p, loading: false, error: null, enabled: d?.enabled === true, startedAtMs: ts }));
-      },
-      () => setS((p) => ({ ...p, loading: false, error: 'تعذّرت قراءة الإعداد' })),
-    );
+    // a live listener ONLY when the rules allow reading the document (plain read 200 / 404): a listener the rules refuse
+    // (rules deployed without the offer-timer block) breaks the SDK's shared connection — and the live orders list with it
+    let cancelled = false;
+    let unsub: (() => void) | null = null;
+    void fetchOfferTimerRead(restReadTarget()).then(({ readable }) => {
+      if (cancelled) return;
+      if (!readable) {
+        setS((p) => ({ ...p, loading: false, unavailable: true, error: 'الإعداد غير متاح: قواعد Firestore الخاصة بالمؤقت لم تُنشر بعد (أو لا يوجد اتصال).' }));
+        return;
+      }
+      unsub = onSnapshot(
+        doc(db, 'siteSettings', 'offerTimer'),
+        (snap) => {
+          const d = snap.exists() ? snap.data() : null;
+          // a pending local write has no server time yet: keep showing "…" until the server's value arrives
+          const ts = d?.startedAt instanceof Timestamp ? d.startedAt.toMillis() : null;
+          setS((p) => ({ ...p, loading: false, error: null, enabled: d?.enabled === true, startedAtMs: ts }));
+        },
+        () => setS((p) => ({ ...p, loading: false, error: 'تعذّرت قراءة الإعداد' })),
+      );
+    });
+    return () => { cancelled = true; if (unsub) unsub(); };
   }, []);
 
   useEffect(() => {
@@ -57,7 +69,7 @@ const OfferTimerControl: React.FC = () => {
   const toggle = async () => {
     const db = getFirestoreDb();
     const uid = getFirebaseAuth()?.currentUser?.uid;
-    if (!db || !uid || s.saving || s.loading) return;
+    if (!db || !uid || s.saving || s.loading || s.unavailable) return;
     const next = !s.enabled;
     if (next && !window.confirm(`تشغيل مؤقت العروض؟ تبدأ دورة جديدة مدتها ${CYCLE_HOURS} ساعة الآن، وتظهر لكل الزوار وتتجدد تلقائيًا.`)) return;
     setS((p) => ({ ...p, saving: true, error: null }));
@@ -87,7 +99,7 @@ const OfferTimerControl: React.FC = () => {
           type="button"
           role="switch"
           aria-checked={s.enabled}
-          disabled={s.loading || s.saving}
+          disabled={s.loading || s.saving || !!s.unavailable}
           onClick={toggle}
           data-testid="admin-offer-timer-toggle"
           className={`rounded-xl px-4 py-2 font-bold text-white transition-colors disabled:opacity-50 ${s.enabled ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-slate-400 hover:bg-slate-500'}`}

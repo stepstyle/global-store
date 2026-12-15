@@ -9,7 +9,7 @@ import { initializeTestEnvironment, assertFails } from '@firebase/rules-unit-tes
 import { doc, getDoc, setDoc, collection, getDocs } from 'firebase/firestore';
 import { emulatorHost, PROJECT_ID } from './helpers.mjs';
 
-const FILES = ['firestore.rules.on-delivery', 'firestore.rules.on-delivery-final', 'firestore.rules.prod-snapshot'];
+const FILES = ['firestore.rules.on-delivery', 'firestore.rules.on-delivery-final', 'firestore.rules.offer-timer', 'firestore.rules.prod-snapshot'];
 const COLLECTIONS = ['wheelCampaigns', 'wheelCampaignHistory', 'wheelPool', 'wheelEntitlements', 'wheelSpins', 'wheelGrants', 'wheelPhoneGifts', 'wheelGuestSpins', 'wheelGuestIps', 'wheelAccountOrders', 'wheelBudget'];
 const OWNER = 'ownerUid00000000000000000000O1';
 const [host, port] = emulatorHost().split(':');

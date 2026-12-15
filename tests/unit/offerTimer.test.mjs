@@ -93,3 +93,13 @@ test('fetch: ok -> decoded; 403 / 404 / network error / bad JSON -> off; no-stor
   assert.deepEqual(await T.fetchOfferTimer(null, async () => { called = true; }), T.TIMER_OFF);
   assert.equal(called, false);
 });
+
+test('readable: 200 / 404 = the rules allow a live listener; 403, network error, bad JSON, no target = NOT (no listener)', async () => {
+  const t = { kind: 'emulator', projectId: 'demo-x', host: '127.0.0.1', port: 8080 };
+  assert.deepEqual(await T.fetchOfferTimerRead(t, async () => ({ ok: true, status: 200, json: async () => doc(good) })), { state: { enabled: true, startedAtMs: START }, readable: true });
+  assert.deepEqual(await T.fetchOfferTimerRead(t, async () => ({ ok: false, status: 404 })), { state: T.TIMER_OFF, readable: true });
+  assert.deepEqual(await T.fetchOfferTimerRead(t, async () => ({ ok: false, status: 403 })), { state: T.TIMER_OFF, readable: false });
+  assert.deepEqual(await T.fetchOfferTimerRead(t, async () => { throw new Error('offline'); }), { state: T.TIMER_OFF, readable: false });
+  assert.deepEqual(await T.fetchOfferTimerRead(t, async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('x'); } })), { state: T.TIMER_OFF, readable: false });
+  assert.deepEqual(await T.fetchOfferTimerRead(null, async () => ({ ok: true })), { state: T.TIMER_OFF, readable: false });
+});

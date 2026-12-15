@@ -65,13 +65,24 @@ export function offerTimerUrl(t: EarlyReadTarget | null): string | null {
   return `http://${t.host}:${t.port}${path}`;
 }
 
-/** one read; a missing document (never switched on), a network or rules error -> off */
-export async function fetchOfferTimer(t: EarlyReadTarget | null, f: typeof fetch = fetch): Promise<OfferTimerState> {
+/**
+ * One read, plus whether the RULES allow reading this document (`readable`): 200 (document) or 404 (allowed, never
+ * switched on) = readable; 403 (rules without the offer-timer block), a network error or no target = not known.
+ * A live listener must only be opened when readable === true: a listener the rules refuse breaks the Firestore SDK's
+ * shared connection (SDK 12 "INTERNAL ASSERTION FAILED: Unexpected state (ca9)") and with it the dashboard's live orders.
+ */
+export async function fetchOfferTimerRead(t: EarlyReadTarget | null, f: typeof fetch = fetch): Promise<{ state: OfferTimerState; readable: boolean }> {
   const url = offerTimerUrl(t);
-  if (!url) return TIMER_OFF;
+  if (!url) return { state: TIMER_OFF, readable: false };
   try {
     const r = await f(url, { cache: 'no-store' });
-    if (!r.ok) return TIMER_OFF;
-    return decodeOfferTimer(await r.json());
-  } catch { return TIMER_OFF; }
+    if (r.status === 404) return { state: TIMER_OFF, readable: true };
+    if (!r.ok) return { state: TIMER_OFF, readable: false };
+    return { state: decodeOfferTimer(await r.json()), readable: true };
+  } catch { return { state: TIMER_OFF, readable: false }; }
+}
+
+/** one read; a missing document (never switched on), a network or rules error -> off */
+export async function fetchOfferTimer(t: EarlyReadTarget | null, f: typeof fetch = fetch): Promise<OfferTimerState> {
+  return (await fetchOfferTimerRead(t, f)).state;
 }

@@ -8,7 +8,7 @@ import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebas
 import { doc, setDoc, updateDoc, deleteDoc } from 'firebase/firestore';
 import { emulatorHost, PROJECT_ID } from './helpers.mjs';
 
-const FILES = ['firestore.rules.on-delivery', 'firestore.rules.on-delivery-final'];
+const FILES = ['firestore.rules.on-delivery', 'firestore.rules.on-delivery-final', 'firestore.rules.offer-timer'];
 const OWNER = 'ownerUid00000000000000000000O1';
 const [host, port] = emulatorHost().split(':');
 const envs = {};

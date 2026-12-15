@@ -95,6 +95,7 @@ export async function runTimerScenarios(ctx) {
   await prep(visitor, PHONE);
   await prep(device2, DESKTOP);
   let offersPricesBefore = null;
+  let liveOffMs = NaN; let liveOnMs = NaN;
   let startAt = NaN;
 
   // ---------------------------------------------------------------- TM01 off by default
@@ -220,8 +221,20 @@ export async function runTimerScenarios(ctx) {
   });
 
   // ---------------------------------------------------------------- TM09 switch off
-  await check('TM09', 'admin switches OFF: start kept; the strip disappears on the phone and on the other device', async () => {
+  await check('TM09', 'admin switches OFF: the strip disappears LIVE (no reload) on the open phone and other-device pages; start kept', async () => {
+    // both visitors are looking at the strip when the admin switches off
+    await visit(visitor, '/');
+    await visitor.waitFor(`!!${TIMER}`, 15_000, 'timer before off (phone)');
+    await visit(device2, '/offers');
+    await device2.waitFor(`!!${TIMER}`, 15_000, 'timer before off (device 2)');
+    await visitor.evaluate('window.__noReload = 1; true');
+    await device2.evaluate('window.__noReload = 1; true');
+    const tOff = Date.now();
     const confirmed = await toggleTo(admin, false);
+    await visitor.waitFor(`!${TIMER}`, 15_000, 'phone: strip gone without reload');
+    await device2.waitFor(`!${TIMER}`, 15_000, 'device 2: strip gone without reload');
+    liveOffMs = Date.now() - tOff;
+    must((await visitor.evaluate('window.__noReload')) === 1 && (await device2.evaluate('window.__noReload')) === 1, 'a page was reloaded');
     must(confirmed === 0, 'a confirmation was asked to switch off');
     const d = await timerDoc();
     must(d?.enabled === false, `doc ${JSON.stringify(d)}`);
@@ -235,16 +248,21 @@ export async function runTimerScenarios(ctx) {
   });
 
   // ---------------------------------------------------------------- TM10 switch on again
-  await check('TM10', 'admin switches ON again: a NEW cycle from now (~12:00:00) for every visitor', async () => {
+  await check('TM10', 'admin switches ON again: a NEW cycle (~12:00:00) appears LIVE on the open pages of both devices', async () => {
+    await visit(visitor, '/');
+    await visit(device2, '/offers');
+    must(!(await visitor.evaluate(`!!${TIMER}`)) && !(await device2.evaluate(`!!${TIMER}`)), 'shown while off');
+    await visitor.evaluate('window.__noReload = 1; true');
+    await device2.evaluate('window.__noReload = 1; true');
     const t0 = Date.now();
     await toggleTo(admin, true);
     const d = await timerDoc();
     startAt = ms(d?.startedAt);
     must(d?.enabled === true && startAt > rolledStart && Math.abs(startAt - t0) < 15_000, `doc ${JSON.stringify(d)}`);
-    await visit(visitor, '/');
-    await visitor.waitFor(`!!${TIMER}`, 15_000, 'timer');
-    await visit(device2, '/offers');
-    await device2.waitFor(`!!${TIMER}`, 15_000, 'timer on device 2');
+    await visitor.waitFor(`!!${TIMER}`, 15_000, 'phone: strip back without reload');
+    await device2.waitFor(`!!${TIMER}`, 15_000, 'device 2: strip back without reload');
+    liveOnMs = Date.now() - t0;
+    must((await visitor.evaluate('window.__noReload')) === 1 && (await device2.evaluate('window.__noReload')) === 1, 'a page was reloaded');
     const [a, b] = await Promise.all([visitor.evaluate(LEFT), device2.evaluate(LEFT)]);
     must(secs(a) >= 12 * 3600 - 40 && Math.abs(secs(a) - secs(b)) <= 2, `phone ${a}, device2 ${b}`);
   });
@@ -305,6 +323,30 @@ export async function runTimerScenarios(ctx) {
     await device2.evaluate(`localStorage.setItem('language', 'ar'); true`);
   });
 
+  // ---------------------------------------------------------------- TM14 a phone with a WRONG clock
+  await check('TM14', 'a device whose clock is 3 hours AHEAD shows the same time as everybody (site Date header reference)', async () => {
+    const t = await ctx.openTab2();
+    try {
+      await prep(t, PHONE);
+      await t.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => { const OFF = 3 * 3600e3; const R = Date; const now = () => R.now() + OFF;
+        class D extends R { constructor(...a) { if (a.length) super(...a); else super(now()); } static now() { return now(); } }
+        window.Date = D; })();` });
+      await visit(t, '/');
+      const skew = await t.evaluate('Date.now()') - Date.now();
+      must(Math.abs(skew - 3 * 3600e3) < 5000, `clock not shifted in the page (${skew} ms)`);
+      await t.waitFor(`!!${TIMER}`, 15_000, 'timer (wrong clock)');
+      await sleep(2500); // the reference answer lands right after the first paint
+      await visit(visitor, '/'); // the normal phone back on a page with the strip
+      await visitor.waitFor(`!!${TIMER}`, 15_000, 'timer (normal phone)');
+      const [w, p] = await Promise.all([t.evaluate(LEFT), visitor.evaluate(LEFT)]);
+      const exp = expectedLeft(startAt, Date.now());
+      must(Math.abs(secs(w) - exp) <= 2, `wrong-clock phone ${w} vs expected ${exp}s`);
+      must(Math.abs(secs(w) - secs(p)) <= 2, `wrong-clock phone ${w} vs normal phone ${p}`);
+      await t.evaluate(`${TIMER}.scrollIntoView({ block: 'center' }); true`);
+      await shot(t, 'phone-09-wrong-clock-corrected');
+    } finally { await t.close(); }
+  });
+
   // ---------------------------------------------------------------- TM13 nothing else changed
   await check('TM13', 'every other document unchanged (products, prices, discounts, wheel, roles); only siteSettings/offerTimer + the test customer', async () => {
     const after = await ctx.dumpAll();
@@ -319,5 +361,6 @@ export async function runTimerScenarios(ctx) {
   });
 
   for (const t of [admin, visitor, device2]) await t.close().catch(() => {});
+  console.log(`[timer] live update: off reached both open pages in ${liveOffMs} ms, on in ${liveOnMs} ms (incl. the admin's save)`);
   return results;
 }

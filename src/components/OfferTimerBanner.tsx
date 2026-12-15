@@ -14,7 +14,7 @@ import { Clock3 } from 'lucide-react';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { useCart } from '../App';
 import { restReadTarget, getFirestoreDb } from '../services/firebase';
-import { fetchOfferTimer, decodeSnapshotData, cycleInfo, formatLeft, TIMER_OFF, CYCLE_HOURS, type OfferTimerState } from '../services/offerTimer';
+import { fetchOfferTimerRead, decodeSnapshotData, cycleInfo, formatLeft, TIMER_OFF, CYCLE_HOURS, type OfferTimerState } from '../services/offerTimer';
 import { syncClock, trustedNow } from '../services/trustedClock';
 
 let current: OfferTimerState | null = null;
@@ -22,6 +22,9 @@ let lastRead = 0;
 let inflight: Promise<void> | null = null;
 let unsubscribe: (() => void) | null = null;
 let live = false; // the listener has delivered at least one server snapshot
+// the rules allow reading the document (a plain read answered 200 / 404): the ONLY case a live listener is opened —
+// a listener the rules refuse breaks the SDK's shared connection (see offerTimer.ts fetchOfferTimerRead)
+let readable = false;
 let stopTimer: number | undefined;
 const listeners = new Set<(s: OfferTimerState) => void>();
 const REFRESH_MS = 10 * 60 * 1000;
@@ -31,11 +34,13 @@ function publish(s: OfferTimerState): void {
   current = s;
   listeners.forEach((l) => l(s));
 }
-function restRead(force = false): void {
-  if (inflight || (!force && Date.now() - lastRead < 60_000 && current)) return;
-  inflight = fetchOfferTimer(restReadTarget())
-    .then((s) => { lastRead = Date.now(); if (!live) publish(s); })
+function restRead(force = false): Promise<void> {
+  if (inflight) return inflight;
+  if (!force && Date.now() - lastRead < 60_000 && current) return Promise.resolve();
+  inflight = fetchOfferTimerRead(restReadTarget())
+    .then(({ state, readable: ok }) => { lastRead = Date.now(); readable = ok; if (!live) publish(state); })
     .finally(() => { inflight = null; });
+  return inflight;
 }
 function stopLive(): void {
   if (unsubscribe) { try { unsubscribe(); } catch { /* already stopped */ } }
@@ -43,7 +48,7 @@ function stopLive(): void {
   live = false;
 }
 function startLive(): void {
-  if (unsubscribe || typeof document === 'undefined' || document.visibilityState === 'hidden') return;
+  if (unsubscribe || !readable || typeof document === 'undefined' || document.visibilityState === 'hidden') return;
   const db = getFirestoreDb();
   if (!db) return;
   try {
@@ -54,26 +59,24 @@ function startLive(): void {
         live = true;
         publish(snap.exists() ? decodeSnapshotData(snap.data()) : TIMER_OFF);
       },
-      () => { stopLive(); restRead(true); }, // rules / network: back to the plain GET
+      () => { stopLive(); readable = false; void restRead(true); }, // refused / failed: no new listener until a read says the rules allow it
     );
   } catch { unsubscribe = null; }
 }
 function start(): void {
   window.clearTimeout(stopTimer);
-  restRead();
   void syncClock();
-  startLive();
+  void restRead().then(() => { if (listeners.size) startLive(); });
 }
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', () => {
     if (!listeners.size) return;
     if (document.visibilityState === 'hidden') { stopLive(); return; }
-    restRead();
     void syncClock();
-    startLive();
+    void restRead().then(() => { if (listeners.size && document.visibilityState !== 'hidden') startLive(); });
   });
   // fallback only: while the live listener is not working
-  window.setInterval(() => { if (listeners.size && !live) restRead(true); }, REFRESH_MS);
+  window.setInterval(() => { if (listeners.size && !live) void restRead(true).then(() => { if (listeners.size) startLive(); }); }, REFRESH_MS);
 }
 function useOfferTimer(): OfferTimerState {
   const [s, setS] = useState<OfferTimerState>(current ?? TIMER_OFF);

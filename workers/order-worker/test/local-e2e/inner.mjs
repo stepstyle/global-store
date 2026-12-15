@@ -316,7 +316,7 @@ const fs = new Firestore({ projectId: PROJECT_ID, firestoreAuth: 'emulator', url
 // delivery suite: always the rules planned for that rollout (firebase/firestore.rules.on-delivery)
 // E2E_RULES=on-delivery-final (any suite): the proposed final rules for the live site
 // E2E_RULES=on-delivery (any suite): the rules LIVE today — the window between the site deploy and the rules deploy
-const RULES_NAME = SUITE === 'timer' ? 'offer-timer' : process.env.E2E_RULES === 'on-delivery-final' || ((SUITE === 'wheel' || SUITE === 'reviews') && !process.env.E2E_RULES) ? 'on-delivery-final' : ['delivery', 'visual', 'preview', 'store'].includes(SUITE) ? 'on-delivery' : ['transition', 'final', 'on-delivery'].includes(process.env.E2E_RULES) ? process.env.E2E_RULES : 'compat';
+const RULES_NAME = SUITE === 'timer' || process.env.E2E_RULES === 'offer-timer' ? 'offer-timer' : process.env.E2E_RULES === 'on-delivery-final' || ((SUITE === 'wheel' || SUITE === 'reviews') && !process.env.E2E_RULES) ? 'on-delivery-final' : ['delivery', 'visual', 'preview', 'store'].includes(SUITE) ? 'on-delivery' : ['transition', 'final', 'on-delivery'].includes(process.env.E2E_RULES) ? process.env.E2E_RULES : 'compat';
 async function loadCompatRules() {
   const content = readFileSync(RULES_NAME === 'offer-timer' ? FILES.offerTimerRules : RULES_NAME === 'on-delivery-final' ? FILES.onDeliveryFinalRules : RULES_NAME === 'on-delivery' ? FILES.onDeliveryRules : RULES_NAME === 'final' ? FILES.finalRules : RULES_NAME === 'transition' ? FILES.transitionRules : FILES.compatRules, 'utf8');
   console.log(`[inner] emulator rules: firestore.rules.${RULES_NAME} (local test file)`);
