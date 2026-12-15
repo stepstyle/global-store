@@ -5,7 +5,7 @@
 
 import { IS_LIVE } from '../config/deployEnv.ts';
 import { createMetaEvents, browserStore, type MetaCall } from './metaEvents.ts';
-import { gaPageView } from './gaPage.ts';
+import { gaPageView, isPrivateRoute } from './gaPage.ts';
 
 const GA_MEASUREMENT_ID = 'G-E4P313LDJ0';
 const META_PIXEL_ID = '406363479141487';
@@ -28,11 +28,27 @@ function sendGaPage(): void {
     w.gtag('event', 'page_view', pv);
   } catch { /* no page view */ }
 }
-/** a route change in the app: one GA page view for the new page (nothing before consent) */
+// Meta PageView per route, sent by hand: the Pixel's own automatic page view on every address change is switched off
+// (fbq.disablePushState) because it sent the FULL address — review links with their secret token, order numbers on the
+// success / tracking pages (audit 2026-12-15). Private routes (gaPage.ts isPrivateRoute) send no Meta PageView at all.
+let lastMetaRoute = '';
+const routeKey = (href: string) => { const i = href.indexOf('#'); return i >= 0 ? href.slice(i) : '#/'; };
+function sendMetaPage(): void {
+  if (!gaLive || typeof window === 'undefined') return;
+  try {
+    const w = window as any; const href = String(window.location?.href || '');
+    const key = routeKey(href);
+    if (key === lastMetaRoute || typeof w.fbq !== 'function') return;
+    lastMetaRoute = key;
+    if (isPrivateRoute(href)) return;
+    w.fbq('track', 'PageView');
+  } catch { /* no page view */ }
+}
+/** a route change in the app: one GA page view + one Meta PageView for the new page (nothing before consent) */
 export function trackRoute(): void {
   if (!gaLive || typeof window === 'undefined') return;
   // a moment later, so the new page has set its title
-  window.setTimeout(sendGaPage, 350);
+  window.setTimeout(() => { sendGaPage(); sendMetaPage(); }, 350);
 }
 
 export function loadTracking(): void {
@@ -67,6 +83,9 @@ export function loadTracking(): void {
     n.loaded = true;
     n.version = '2.0';
     n.queue = [];
+    n.disablePushState = true; // no automatic PageView on address changes: sendMetaPage() decides (private routes)
+    // the Pixel would drop our per-route PageView as a repeat (same address before the #); sendMetaPage() de-duplicates
+    n.allowDuplicatePageViews = true;
     const fb = document.createElement('script');
     fb.async = true;
     fb.src = 'https://connect.facebook.net/en_US/fbevents.js';
@@ -76,7 +95,19 @@ export function loadTracking(): void {
   // (the checkout form must never be scraped). Automatic ADVANCED MATCHING is a setting in Meta Events Manager — keep OFF.
   w.fbq('set', 'autoConfig', false, META_PIXEL_ID);
   w.fbq('init', META_PIXEL_ID);
-  w.fbq('track', 'PageView');
+  sendMetaPage();
+  // a product page the visitor was ALREADY looking at when they accepted: its ViewContent (kept while there was no
+  // choice yet) is sent now — only if they are still on that same product page
+  const pv = pendingView; pendingView = null;
+  if (pv && routeKey(String(window.location?.href || '')).split('?')[0] === pv.route) {
+    try { w.fbq(pv.call.cmd, pv.call.name, pv.call.params); } catch { /* nothing */ }
+  }
+}
+
+// the last ViewContent made BEFORE any cookie choice (never after «رفض»): one event, kept in memory only
+let pendingView: { call: MetaCall; route: string } | null = null;
+function noChoiceYet(): boolean {
+  try { return typeof window !== 'undefined' && window.localStorage.getItem(CONSENT_KEY) === null; } catch { return false; }
 }
 
 /** the customer's stored cookie choice (same key as CookieBanner): only 'accepted' allows any tracking */
@@ -101,7 +132,10 @@ export function sendMetaEvent(call: MetaCall): 'sent' | 'recorded' | 'dropped' {
     }
     return 'dropped';
   }
-  if (!hasTrackingConsent()) return 'dropped';
+  if (!hasTrackingConsent()) {
+    if (call.name === 'ViewContent' && noChoiceYet()) pendingView = { call, route: routeKey(String(window.location?.href || '')).split('?')[0] };
+    return 'dropped';
+  }
   loadTracking();
   try {
     w.fbq(call.cmd, call.name, call.params, call.eventID ? { eventID: call.eventID } : undefined);

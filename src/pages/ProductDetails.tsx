@@ -292,7 +292,9 @@ const ProductDetails: React.FC = () => {
 
   // Meta ViewContent: a REAL catalogue product is on screen (once per product view; metaEvents ignores re-renders)
   useEffect(() => {
-    if (product && product.id === id) metaEvents.viewContent({ id: product.id, price: Number(product.price) });
+    // value = the price this page shows first (the first variant's, which the order Worker charges), not the product-level
+    // field: the two can differ in the catalogue (December 2026: squishy shown 4, product field 3)
+    if (product && product.id === id) metaEvents.viewContent({ id: product.id, price: Number(product.variants?.[0]?.price ?? product.price) });
   }, [product?.id, id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [activeTab, setActiveTab] = useState<'desc' | 'reviews'>('desc');
