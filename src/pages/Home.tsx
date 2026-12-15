@@ -11,6 +11,7 @@ import ProductCard from '../components/ProductCard';
 import LazyImage from '../components/LazyImage';
 import { useCart } from '../App';
 import SEO from '../components/SEO';
+import OfferTimerBanner from '../components/OfferTimerBanner';
 import { ProductSkeletonGrid, ProductCardSkeleton } from '../components/Skeleton';
 import { shopTo } from '../config/nav';
 import { STORE_WHATSAPP_URL } from '../config/contact';
@@ -327,6 +328,7 @@ const Home: React.FC = () => {
                 {L(`كل العروض (${offers.length})`, `All offers (${offers.length})`)} {isRtl ? <ArrowLeft size={16} /> : <ArrowRight size={16} />}
               </Link>
             </div>
+            <OfferTimerBanner className="mb-5 sm:mb-6" />
             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">{featuredOffers.map(card)}</div>
           </div>
         </section>

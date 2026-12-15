@@ -24,6 +24,7 @@ import { runPreviewWheelCheck } from './preview-wheel-check.mjs';
 import { runStoreScenarios, storeCatalogue } from './store-scenarios.mjs';
 import { runWheelScenarios, WHEEL_CAMPAIGN_ID } from './wheel-scenarios.mjs';
 import { runReviewScenarios } from './reviews-scenarios.mjs';
+import { runTimerScenarios } from './timer-scenarios.mjs';
 import { resolve as resolvePath } from 'node:path';
 import { WORKER_ROOT } from './plan.mjs';
 import { assertLocalPlan, localOnlyFetch } from './guard.mjs';
@@ -315,9 +316,9 @@ const fs = new Firestore({ projectId: PROJECT_ID, firestoreAuth: 'emulator', url
 // delivery suite: always the rules planned for that rollout (firebase/firestore.rules.on-delivery)
 // E2E_RULES=on-delivery-final (any suite): the proposed final rules for the live site
 // E2E_RULES=on-delivery (any suite): the rules LIVE today — the window between the site deploy and the rules deploy
-const RULES_NAME = process.env.E2E_RULES === 'on-delivery-final' || ((SUITE === 'wheel' || SUITE === 'reviews') && !process.env.E2E_RULES) ? 'on-delivery-final' : ['delivery', 'visual', 'preview', 'store'].includes(SUITE) ? 'on-delivery' : ['transition', 'final', 'on-delivery'].includes(process.env.E2E_RULES) ? process.env.E2E_RULES : 'compat';
+const RULES_NAME = SUITE === 'timer' ? 'offer-timer' : process.env.E2E_RULES === 'on-delivery-final' || ((SUITE === 'wheel' || SUITE === 'reviews') && !process.env.E2E_RULES) ? 'on-delivery-final' : ['delivery', 'visual', 'preview', 'store'].includes(SUITE) ? 'on-delivery' : ['transition', 'final', 'on-delivery'].includes(process.env.E2E_RULES) ? process.env.E2E_RULES : 'compat';
 async function loadCompatRules() {
-  const content = readFileSync(RULES_NAME === 'on-delivery-final' ? FILES.onDeliveryFinalRules : RULES_NAME === 'on-delivery' ? FILES.onDeliveryRules : RULES_NAME === 'final' ? FILES.finalRules : RULES_NAME === 'transition' ? FILES.transitionRules : FILES.compatRules, 'utf8');
+  const content = readFileSync(RULES_NAME === 'offer-timer' ? FILES.offerTimerRules : RULES_NAME === 'on-delivery-final' ? FILES.onDeliveryFinalRules : RULES_NAME === 'on-delivery' ? FILES.onDeliveryRules : RULES_NAME === 'final' ? FILES.finalRules : RULES_NAME === 'transition' ? FILES.transitionRules : FILES.compatRules, 'utf8');
   console.log(`[inner] emulator rules: firestore.rules.${RULES_NAME} (local test file)`);
   const r = await fetch(`http://127.0.0.1:${PORTS.emulator}/emulator/v1/projects/${PROJECT_ID}:securityRules`, {
     method: 'PUT',
@@ -646,6 +647,52 @@ async function runStoreSuite() {
     get: async (path) => { const d = await fs.get(path); return d.exists ? decodeFields(d.fields) : null; },
   });
 }
+// ---------------------------------------------------------------- offer timer (siteSettings/offerTimer, rules offer-timer)
+async function runTimerSuite() {
+  const { base, admin, ownerUid, put, reseedAll } = await startDeliveryStack('vite-timer');
+  await reseedAll();
+  await seedCatalogue(put);
+  await launchChrome({ port: PORTS.cdp, tmpDir: TMP, track: (child) => children.push({ label: 'chrome', child }) });
+  // another device: a second browser with its OWN profile (no shared storage, cookies or cache)
+  const dev2 = join(TMP, 'device2');
+  mkdirSync(dev2, { recursive: true });
+  await launchChrome({ port: PORTS.cdp2, tmpDir: dev2, track: (child) => children.push({ label: 'chrome-device2', child }) });
+  const shotsDir = process.env.E2E_SHOTS_DIR || join(TMP, 'timer');
+  const AUTH = `http://127.0.0.1:${PORTS.authEmulator}`;
+  const EMU = `http://127.0.0.1:${PORTS.emulator}/v1/projects/${PROJECT_ID}/databases/(default)/documents`;
+  console.log(`[inner] timer suite: rules ${RULES_NAME}, Vite ${base}, two headless Chrome profiles, screenshots ${shotsDir}`);
+  return runTimerScenarios({
+    base, admin, ownerUid, shotsDir,
+    openTab: () => openTab(PORTS.cdp),
+    openTab2: () => openTab(PORTS.cdp2),
+    put,
+    get: async (path) => { const d = await fs.get(path); return d.exists ? decodeFields(d.fields) : null; },
+    /** every document of the emulator (rules bypassed: emulator owner) -> { path: fields JSON } */
+    dumpAll: async () => {
+      const out = {};
+      const cols = await (await fetch(`${EMU}:listCollectionIds`, { method: 'POST', headers: { authorization: 'Bearer owner', 'content-type': 'application/json' }, body: '{}' })).json();
+      for (const c of cols.collectionIds || []) {
+        const j = await (await fetch(`${EMU}/${c}?pageSize=500`, { headers: { authorization: 'Bearer owner' } })).json();
+        for (const d of j.documents || []) out[d.name.split('/documents/')[1]] = JSON.stringify(d.fields || {});
+      }
+      return out;
+    },
+    /** a CUSTOMER account in the Auth emulator (verified e-mail) + its users/{uid} profile */
+    customer: async () => {
+      const email = `customer-${randomBytes(4).toString('hex')}@example.com`;
+      const password = `c-${randomBytes(9).toString('hex')}`;
+      const r = await (await fetch(`${AUTH}/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo-api-key`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password, returnSecureToken: true }) })).json();
+      if (!r.localId) throw new Error('customer signUp failed');
+      await fetch(`${AUTH}/identitytoolkit.googleapis.com/v1/projects/${PROJECT_ID}/accounts:update`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer owner' }, body: JSON.stringify({ localId: r.localId, emailVerified: true, displayName: 'زبون اختبار' }) });
+      await put(`users/${r.localId}`, { id: r.localId, name: 'زبون اختبار', email, role: 'customer', orders: [], createdAt: new Date().toISOString() });
+      // a fresh token AFTER e-mail verification
+      const s = await (await fetch(`${AUTH}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=demo-api-key`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password, returnSecureToken: true }) })).json();
+      return { uid: r.localId, email, password, idToken: s.idToken || r.idToken };
+    },
+    /** a write AS a signed-in user through the emulator's REST API (the rules apply) -> HTTP status */
+    writeAs: async (idToken, path, fields) => (await fetch(`${EMU}/${path}`, { method: 'PATCH', headers: { ...(idToken ? { authorization: `Bearer ${idToken}` } : {}), 'content-type': 'application/json' }, body: JSON.stringify({ fields }) })).status,
+  });
+}
 // ---------------------------------------------------------------- verified-purchase reviews (final rules, synthetic data)
 async function runReviewsSuite() {
   const { base, admin, ownerUid, put, reseedAll } = await startDeliveryStack('vite-reviews');
@@ -868,7 +915,7 @@ try {
     ...(SUITE === 'delivery' ? { STOCK_POLICY: 'on_delivery', PRICE_CHECK_MODE: 'enforce', TURNSTILE_MODE: 'log', SYNC_DIRECT_STATUS: 'true' } : {}),
     // visual check + manual preview: the owner's FINAL policy (orders accepted automatically, stock on delivery, Telegram
     // notifications only) — production settings except Turnstile (the local web app sends no token)
-    ...(SUITE === 'visual' || SUITE === 'preview' || SUITE === 'store' || SUITE === 'reviews' ? { STOCK_POLICY: 'on_delivery', APPROVAL_MODE: 'off', PRICE_CHECK_MODE: 'enforce', TURNSTILE_MODE: 'log' } : {}),
+    ...(SUITE === 'visual' || SUITE === 'preview' || SUITE === 'store' || SUITE === 'reviews' || SUITE === 'timer' ? { STOCK_POLICY: 'on_delivery', APPROVAL_MODE: 'off', PRICE_CHECK_MODE: 'enforce', TURNSTILE_MODE: 'log' } : {}),
     // preview: the DEMO prize wheel (TEST mode, local demo campaign, a random per-run phone secret never written anywhere;
     // a generous guest-spin limit so a person can try it again and again)
     ...(PREVIEW_WHEEL ? { WHEEL_MODE: 'test', WHEEL_CAMPAIGN: WHEEL_CAMPAIGN_ID, WHEEL_PHONE_SECRET: randomBytes(32).toString('hex'), WHEEL_GUEST_PER_IP_DAY: '200' } : {}),
@@ -926,6 +973,8 @@ try {
     results = await runStoreSuite();
   } else if (SUITE === 'reviews') {
     results = await runReviewsSuite();
+  } else if (SUITE === 'timer') {
+    results = await runTimerSuite();
   } else if (SUITE === 'preview') {
     results = await runPreview();
   } else if (SUITE === 'wheel') {

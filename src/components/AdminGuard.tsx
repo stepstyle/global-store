@@ -9,7 +9,7 @@ import { db } from '../services/firebase';
  * users/{uid}.role is NOT proof (a customer must never open the dashboard by writing "admin" in their own profile);
  * it is only used in local mock mode, where there is no Firebase and no real data.
  */
-async function checkIsAdmin(uid: string, role?: string) {
+export async function checkIsAdmin(uid: string, role?: string) {
   if (!uid) return false;
   if (!db) return String(role || '').toLowerCase() === 'admin';
 

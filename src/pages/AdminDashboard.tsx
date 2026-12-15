@@ -33,6 +33,7 @@ import { useCart } from '../App';
 import Button from '../components/Button';
 import EditProductModal from '../components/EditProductModal';
 import AutoApprovalSwitch from '../components/AutoApprovalSwitch';
+import OfferTimerSwitch from '../components/OfferTimerSwitch';
 // the Telegram auto-approval switch only in a build that asks for it (VITE_AUTO_APPROVAL_UI=on); off by default
 const AUTO_APPROVAL_UI = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_AUTO_APPROVAL_UI === 'on';
 import { Product, Category, Order } from '../types';
@@ -1226,6 +1227,8 @@ const AdminDashboard: React.FC = () => {
             {/* Telegram auto-approval switch: NOT used under the owner's final policy (orders accepted automatically,
                 stock on delivery, Telegram = notifications only). Shown only in a build that explicitly enables it. */}
             {AUTO_APPROVAL_UI && <AutoApprovalSwitch />}
+            {/* offer timer (siteSettings/offerTimer): admins only; changes no price, discount or wheel setting */}
+            <OfferTimerSwitch />
             <h3 className="font-bold text-lg mb-6 flex items-center gap-3">
               {t('orderManagement')}
               {newOrdersCount > 0 && (
