@@ -7,7 +7,8 @@
 //   opening it on another device or waiting for the end of a cycle all give the same clock (the next cycle simply
 //   follows — nothing is stored when a cycle ends).
 // - The text says it is a periodic timer; it never claims a discount ends (prices do not change with it).
-// PURE module (no React, no Firebase SDK): read with one plain GET (Firestore REST, public read, no CORS preflight).
+// PURE module (no React, no Firebase SDK). First read = one plain GET (Firestore REST, public read, no CORS preflight);
+// then the strip listens live (OfferTimerBanner), so switching on / off reaches open pages within seconds.
 
 import type { EarlyReadTarget } from './productEarly.ts';
 
@@ -26,6 +27,15 @@ export function decodeOfferTimer(json: any): OfferTimerState {
   const ts = typeof f.startedAt?.timestampValue === 'string' ? Date.parse(f.startedAt.timestampValue) : NaN;
   const hours = Number(f.cycleHours?.integerValue ?? f.cycleHours?.doubleValue);
   if (!enabled || !Number.isFinite(ts) || hours !== CYCLE_HOURS) return { enabled: false, startedAtMs: Number.isFinite(ts) ? ts : null };
+  return { enabled: true, startedAtMs: ts };
+}
+
+/** the same rule for a live SDK snapshot's data (startedAt = a Firestore Timestamp: anything with toMillis()) */
+export function decodeSnapshotData(d: any): OfferTimerState {
+  if (!d || typeof d !== 'object') return TIMER_OFF;
+  const raw = d.startedAt && typeof d.startedAt.toMillis === 'function' ? d.startedAt.toMillis() : NaN;
+  const ts = typeof raw === 'number' && Number.isFinite(raw) ? raw : NaN;
+  if (d.enabled !== true || !Number.isFinite(ts) || d.cycleHours !== CYCLE_HOURS) return { enabled: false, startedAtMs: Number.isFinite(ts) ? ts : null };
   return { enabled: true, startedAtMs: ts };
 }
 

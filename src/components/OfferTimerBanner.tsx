@@ -1,35 +1,90 @@
 // The offer timer strip (services/offerTimer.ts). In the page flow — never fixed / floating — so it can never cover a
 // product photo, the buy button / mobile buy bar or the cookie bar. Hidden while the timer is off, unknown or loading.
 // The words say what it is: a PERIODIC 12-hour cycle; it does not announce the end of a discount.
+//
+// How fresh it is (one shared state for every strip on the page):
+// - first: ONE plain GET (Firestore REST) — the strip can show at once;
+// - then: a LIVE listener on that one document (Firestore SDK, already loaded by the site), so switching on / off in the
+//   dashboard reaches pages that are already open within seconds. Cost: one document read when it starts + one per
+//   switch. Paused while the tab is hidden (no open connection in the background), resumed when it comes back; stopped
+//   30 s after the last strip leaves the screen. If the live connection fails: the plain GET every 10 minutes, as before.
+// - the countdown uses the reference clock (services/trustedClock.ts): a phone with a wrong clock shows the same time.
 import React, { useEffect, useState } from 'react';
 import { Clock3 } from 'lucide-react';
+import { doc, onSnapshot } from 'firebase/firestore';
 import { useCart } from '../App';
-import { restReadTarget } from '../services/firebase';
-import { fetchOfferTimer, cycleInfo, formatLeft, TIMER_OFF, CYCLE_HOURS, type OfferTimerState } from '../services/offerTimer';
+import { restReadTarget, getFirestoreDb } from '../services/firebase';
+import { fetchOfferTimer, decodeSnapshotData, cycleInfo, formatLeft, TIMER_OFF, CYCLE_HOURS, type OfferTimerState } from '../services/offerTimer';
+import { syncClock, trustedNow } from '../services/trustedClock';
 
-// ---- one shared read for the whole page (several strips = one GET), refreshed when the tab comes back and every 10 min
 let current: OfferTimerState | null = null;
 let lastRead = 0;
 let inflight: Promise<void> | null = null;
+let unsubscribe: (() => void) | null = null;
+let live = false; // the listener has delivered at least one server snapshot
+let stopTimer: number | undefined;
 const listeners = new Set<(s: OfferTimerState) => void>();
 const REFRESH_MS = 10 * 60 * 1000;
-function refresh(force = false): void {
+const STOP_AFTER_MS = 30_000;
+
+function publish(s: OfferTimerState): void {
+  current = s;
+  listeners.forEach((l) => l(s));
+}
+function restRead(force = false): void {
   if (inflight || (!force && Date.now() - lastRead < 60_000 && current)) return;
   inflight = fetchOfferTimer(restReadTarget())
-    .then((s) => { current = s; lastRead = Date.now(); listeners.forEach((l) => l(s)); })
+    .then((s) => { lastRead = Date.now(); if (!live) publish(s); })
     .finally(() => { inflight = null; });
 }
+function stopLive(): void {
+  if (unsubscribe) { try { unsubscribe(); } catch { /* already stopped */ } }
+  unsubscribe = null;
+  live = false;
+}
+function startLive(): void {
+  if (unsubscribe || typeof document === 'undefined' || document.visibilityState === 'hidden') return;
+  const db = getFirestoreDb();
+  if (!db) return;
+  try {
+    unsubscribe = onSnapshot(
+      doc(db, 'siteSettings', 'offerTimer'),
+      (snap) => {
+        if (snap.metadata.fromCache) return; // only the server's answer (no offline cache is kept by this site)
+        live = true;
+        publish(snap.exists() ? decodeSnapshotData(snap.data()) : TIMER_OFF);
+      },
+      () => { stopLive(); restRead(true); }, // rules / network: back to the plain GET
+    );
+  } catch { unsubscribe = null; }
+}
+function start(): void {
+  window.clearTimeout(stopTimer);
+  restRead();
+  void syncClock();
+  startLive();
+}
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && listeners.size) refresh(); });
-  window.setInterval(() => { if (listeners.size) refresh(true); }, REFRESH_MS);
+  document.addEventListener('visibilitychange', () => {
+    if (!listeners.size) return;
+    if (document.visibilityState === 'hidden') { stopLive(); return; }
+    restRead();
+    void syncClock();
+    startLive();
+  });
+  // fallback only: while the live listener is not working
+  window.setInterval(() => { if (listeners.size && !live) restRead(true); }, REFRESH_MS);
 }
 function useOfferTimer(): OfferTimerState {
   const [s, setS] = useState<OfferTimerState>(current ?? TIMER_OFF);
   useEffect(() => {
     listeners.add(setS);
     if (current) setS(current);
-    refresh();
-    return () => { listeners.delete(setS); };
+    start();
+    return () => {
+      listeners.delete(setS);
+      if (!listeners.size) { window.clearTimeout(stopTimer); stopTimer = window.setTimeout(() => { if (!listeners.size) stopLive(); }, STOP_AFTER_MS); }
+    };
   }, []);
   return s;
 }
@@ -38,11 +93,11 @@ const OfferTimerBanner: React.FC<{ className?: string; tone?: 'light' | 'dark' }
   const { language } = useCart() as any;
   const isAR = language !== 'en';
   const timer = useOfferTimer();
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => trustedNow());
   useEffect(() => {
     if (!timer.enabled) return undefined;
-    setNow(Date.now());
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    setNow(trustedNow());
+    const id = window.setInterval(() => setNow(trustedNow()), 1000);
     return () => window.clearInterval(id);
   }, [timer.enabled]);
 

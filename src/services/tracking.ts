@@ -5,12 +5,44 @@
 
 import { IS_LIVE } from '../config/deployEnv.ts';
 import { createMetaEvents, browserStore, type MetaCall } from './metaEvents.ts';
-import { gaPageView, isPrivateRoute } from './gaPage.ts';
+import { gaPageView, isPrivateRoute, metaSafeHref } from './gaPage.ts';
 
 const GA_MEASUREMENT_ID = 'G-E4P313LDJ0';
 const META_PIXEL_ID = '406363479141487';
 
 let loaded = false;
+
+// ---- every Meta Pixel call goes through fbqSafe() -------------------------------------------------------------------
+// The Pixel reads the page address ITSELF (with the part after #). While the address holds something private — search
+// words (#/shop?search=…), an order number or a review token — the address is swapped for its safe form
+// (gaPage.ts metaSafeHref) for the instant of the call only, then put back (same history entry and state: the app's
+// router sees nothing). Calls made before fbevents.js has loaded would be run LATER by the Pixel, with whatever address
+// is current then: they wait here instead and run (in order, through the same swap) once it has loaded.
+const metaWaiting: unknown[][] = [];
+function fbReady(w: any): boolean {
+  return !!w.fbq && typeof w.fbq.callMethod === 'function';
+}
+function fbqSafe(...args: unknown[]): void {
+  const w = window as any;
+  if (typeof w.fbq !== 'function') return;
+  if (!fbReady(w)) { if (metaWaiting.length < 50) metaWaiting.push(args); return; }
+  const href = String(window.location?.href || '');
+  const safe = metaSafeHref(href);
+  if (safe === href) { w.fbq(...args); return; }
+  const h = window.history;
+  const state = h.state;
+  try {
+    h.replaceState(state, '', safe);
+    w.fbq(...args);
+  } finally {
+    h.replaceState(state, '', href);
+  }
+}
+function flushMeta(): void {
+  const w = window as any;
+  if (!fbReady(w) || !gaLive) { if (!gaLive) metaWaiting.length = 0; return; }
+  for (const args of metaWaiting.splice(0)) { try { fbqSafe(...args); } catch { /* next */ } }
+}
 
 // Google Analytics page views (the site is ONE page with #/routes: GA's automatic page view saw only the FIRST page of a
 // visit). Sent by hand: the first one when tracking loads, then one per route change (trackRoute(), called by the router
@@ -41,7 +73,7 @@ function sendMetaPage(): void {
     if (key === lastMetaRoute || typeof w.fbq !== 'function') return;
     lastMetaRoute = key;
     if (isPrivateRoute(href)) return;
-    w.fbq('track', 'PageView');
+    fbqSafe('track', 'PageView');
   } catch { /* no page view */ }
 }
 /** a route change in the app: one GA page view + one Meta PageView for the new page (nothing before consent) */
@@ -70,9 +102,21 @@ export function loadTracking(): void {
   // 🛡️ Deploy guard: previews / local builds never load Google Analytics or the Meta Pixel (compile-time constant:
   // the code below is removed from non-production bundles)
   if (!IS_LIVE) return;
-  if (loaded || typeof window === 'undefined') return;
-  loaded = true;
+  if (typeof window === 'undefined') return;
   const w = window as any;
+  if (loaded) {
+    // consent given AGAIN after a withdrawal on this same page: switch both back on (scripts are already there)
+    if (gaLive) return;
+    w[`ga-disable-${GA_MEASUREMENT_ID}`] = false;
+    try { w.gtag?.('consent', 'update', CONSENT_GRANTED); } catch { /* nothing */ }
+    try { w.fbq?.('consent', 'grant'); } catch { /* nothing */ }
+    gaLive = true;
+    lastGaPage = ''; lastMetaRoute = '';
+    sendGaPage(); sendMetaPage();
+    return;
+  }
+  loaded = true;
+  w[`ga-disable-${GA_MEASUREMENT_ID}`] = false;
 
   // Google Analytics (gtag.js)
   w.dataLayer = w.dataLayer || [];
@@ -109,6 +153,7 @@ export function loadTracking(): void {
     const fb = document.createElement('script');
     fb.async = true;
     fb.src = 'https://connect.facebook.net/en_US/fbevents.js';
+    fb.onload = flushMeta;
     document.head.appendChild(fb);
   }
   // no automatic button-click / page-metadata collection: only the events this file and metaEvents.ts send explicitly
@@ -120,7 +165,7 @@ export function loadTracking(): void {
   // choice yet) is sent now — only if they are still on that same product page
   const pv = pendingView; pendingView = null;
   if (pv && routeKey(String(window.location?.href || '')).split('?')[0] === pv.route) {
-    try { w.fbq(pv.call.cmd, pv.call.name, pv.call.params); } catch { /* nothing */ }
+    try { fbqSafe(pv.call.cmd, pv.call.name, pv.call.params); } catch { /* nothing */ }
   }
 }
 
@@ -157,11 +202,49 @@ export function sendMetaEvent(call: MetaCall): 'sent' | 'recorded' | 'dropped' {
     return 'dropped';
   }
   loadTracking();
+  if (!gaLive) return 'dropped';
   try {
-    w.fbq(call.cmd, call.name, call.params, call.eventID ? { eventID: call.eventID } : undefined);
+    fbqSafe(call.cmd, call.name, call.params, call.eventID ? { eventID: call.eventID } : undefined);
     return 'sent';
   } catch { return 'dropped'; }
 }
 
 /** the site's single Meta commerce-events instance (metaEvents.ts: what / when / how often; this file: consent + where) */
 export const metaEvents = createMetaEvents({ sink: sendMetaEvent, local: browserStore('localStorage'), session: browserStore('sessionStorage') });
+
+// ---- withdrawing consent (CookieBanner «رفض» after an earlier «موافق», from «إعدادات ملفات الارتباط») ----------------
+const CONSENT_GRANTED = { analytics_storage: 'granted', ad_storage: 'granted', ad_user_data: 'granted', ad_personalization: 'granted' };
+const CONSENT_DENIED = { analytics_storage: 'denied', ad_storage: 'denied', ad_user_data: 'denied', ad_personalization: 'denied' };
+/** the measurement cookies GA and the Pixel set on this site (first-party; names fixed by Google / Meta) */
+const TRACKING_COOKIE = /^(_ga(_[A-Za-z0-9]+)?|_gid|_gat(_.*)?|_fbp|_fbc)$/;
+
+/** delete GA / Pixel cookies on this host and its parent domains (exported for tests) */
+export function clearTrackingCookies(doc: { cookie: string } = document, host: string = String((window as any)?.location?.hostname || '')): string[] {
+  const names = String(doc.cookie || '').split(';').map((c) => c.split('=')[0].trim()).filter((n) => TRACKING_COOKIE.test(n));
+  const parts = String(host || '').split('.');
+  const domains: (string | null)[] = [null];
+  for (let i = 0; i < parts.length - 1; i++) { const d = parts.slice(i).join('.'); domains.push(d, `.${d}`); }
+  for (const n of names) {
+    for (const d of domains) doc.cookie = `${n}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/${d ? `; domain=${d}` : ''}`;
+  }
+  return names;
+}
+
+/**
+ * Consent withdrawn: from this moment NOTHING more is sent — no GA hit (Google's official per-property switch-off flag
+ * + consent mode «denied»), no Pixel event (fbq consent revoke + every call of this file is dropped), nothing waiting is
+ * sent later, and the GA / Pixel cookies are deleted. The scripts already downloaded stay in memory but are silenced;
+ * the next page load does not load them at all (the stored choice is «declined»).
+ */
+export function revokeTracking(): void {
+  gaLive = false;
+  pendingView = null;
+  metaWaiting.length = 0;
+  lastGaPage = ''; lastMetaRoute = '';
+  if (typeof window === 'undefined') return;
+  const w = window as any;
+  w[`ga-disable-${GA_MEASUREMENT_ID}`] = true;
+  try { w.gtag?.('consent', 'update', CONSENT_DENIED); } catch { /* nothing */ }
+  try { w.fbq?.('consent', 'revoke'); } catch { /* nothing */ }
+  try { clearTrackingCookies(); } catch { /* nothing */ }
+}

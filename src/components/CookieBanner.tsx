@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import * as ReactRouterDOM from 'react-router-dom';
 import { ShieldCheck } from 'lucide-react';
 import { useCart } from '../App';
-import { loadTracking } from '../services/tracking';
+import { loadTracking, revokeTracking } from '../services/tracking';
 
 const { Link, useLocation } = ReactRouterDOM as any;
 
@@ -14,6 +14,12 @@ const COOKIE_KEY = 'anta_cookie_consent_v1';
  */
 const HIDDEN_ON = /^\/(checkout|order-success)/;
 type CookieChoice = 'accepted' | 'declined';
+
+/** «إعدادات ملفات الارتباط» (footer, privacy page): shows the bar again so the choice can be changed at any time */
+export const COOKIE_SETTINGS_EVENT = 'dairsharaf:cookie-settings';
+export function openCookieSettings(): void {
+  try { window.dispatchEvent(new Event(COOKIE_SETTINGS_EVENT)); } catch { /* nothing */ }
+}
 
 const safeStorage = {
   get(key: string) {
@@ -46,7 +52,9 @@ const CookieBanner: React.FC = () => {
   const { t, language } = useCart() as any;
   const { pathname } = useLocation();
   const [show, setShow] = useState(false);
-  const visible = show && !HIDDEN_ON.test(pathname || '');
+  // opened from «إعدادات ملفات الارتباط»: shown on any page, with the current choice
+  const [reopened, setReopened] = useState<CookieChoice | null>(null);
+  const visible = show && (reopened !== null || !HIDDEN_ON.test(pathname || ''));
 
   const prefersReducedMotion = useMemo(() => {
     try {
@@ -60,12 +68,27 @@ const CookieBanner: React.FC = () => {
   const accept = useCallback(() => {
     safeStorage.set(COOKIE_KEY, 'accepted');
     setShow(false);
-    loadTracking(); // analytics start only now, after consent
+    setReopened(null);
+    loadTracking(); // analytics start only now, after consent (or again, after a withdrawal)
   }, []);
 
   const decline = useCallback(() => {
+    const before = safeStorage.get(COOKIE_KEY);
     safeStorage.set(COOKIE_KEY, 'declined');
     setShow(false);
+    setReopened(null);
+    // consent WITHDRAWN: stop everything at once and delete the measurement cookies
+    if (before === 'accepted') revokeTracking();
+  }, []);
+
+  useEffect(() => {
+    const open = () => {
+      const c = safeStorage.get(COOKIE_KEY);
+      setReopened(c === 'accepted' ? 'accepted' : 'declined');
+      setShow(true);
+    };
+    window.addEventListener(COOKIE_SETTINGS_EVENT, open);
+    return () => window.removeEventListener(COOKIE_SETTINGS_EVENT, open);
   }, []);
 
   useEffect(() => {
@@ -84,11 +107,12 @@ const CookieBanner: React.FC = () => {
   useEffect(() => {
     if (!visible) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') decline(); // تم التعديل هنا لحفظ القرار
+      // reopened from the settings link: Escape only closes (never a silent change of an existing choice)
+      if (e.key === 'Escape') { if (reopened) { setShow(false); setReopened(null); } else decline(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [visible, decline]);
+  }, [visible, decline, reopened]);
 
   // lets other bottom-docked controls (the shopping assistant button) move above the bar while it is shown
   useEffect(() => {
@@ -119,6 +143,13 @@ const CookieBanner: React.FC = () => {
           {language === 'ar'
             ? 'نستخدم ملفات الارتباط لتحسين تجربتك وتحليل الزيارات والإعلانات.'
             : 'We use cookies to improve your experience, analyse traffic and personalise ads.'}{' '}
+          {reopened && (
+            <span className="font-bold text-white" data-testid="cookie-current">
+              {language === 'ar'
+                ? `اختيارك الحالي: ${reopened === 'accepted' ? 'موافق' : 'رفض'}.`
+                : `Your current choice: ${reopened === 'accepted' ? 'accepted' : 'declined'}.`}{' '}
+            </span>
+          )}
           <Link
             to="/privacy"
             onClick={scrollToTopInstant}
@@ -130,6 +161,7 @@ const CookieBanner: React.FC = () => {
         <button
           type="button"
           onClick={decline}
+          data-testid="cookie-decline"
           className="shrink-0 h-10 px-3 rounded-xl text-[13px] font-bold text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
         >
           {t('decline')}
@@ -137,6 +169,7 @@ const CookieBanner: React.FC = () => {
         <button
           type="button"
           onClick={accept}
+          data-testid="cookie-accept"
           className="shrink-0 h-10 px-4 rounded-xl text-[13px] font-extrabold bg-primary-DEFAULT text-ink hover:bg-primary-dark transition-colors"
         >
           {t('agree')}

@@ -40,3 +40,33 @@ export function gaPageView(href: string, title = ''): GaPageView | null {
   const page_location = `${u.origin}${route}${qs ? `?${qs}` : ''}`;
   return { page_location, page_path: route, page_title: String(title || '').slice(0, 120) };
 }
+
+/** route parameters that can hold what a visitor TYPED or a secret (search words, tracking key / id, e-mail, phone) */
+const TYPED_KEYS = /^(search|q|query|text|key|id|token|email|phone|name)$/i;
+/**
+ * The address the Meta Pixel may see for the CURRENT page (the Pixel reads the address itself, with the part after #):
+ * - a private route keeps only its first part (#/order-success, #/review, #/tracking …): no order number, no review token;
+ * - the route's typed / secret parameters are removed (#/shop?search=… -> #/shop); filters (category, sort, page) and the
+ *   campaign tags stay, so ads remain attributed.
+ * Unchanged when there is nothing to remove. Pure; tracking.ts swaps the address in only for the instant of a Pixel call.
+ */
+export function metaSafeHref(href: string): string {
+  let u: URL;
+  try { u = new URL(href); } catch { return href; }
+  const h = u.hash || '';
+  if (!h.startsWith('#/')) return href;
+  const body = h.slice(1);
+  const qi = body.indexOf('?');
+  let route = qi >= 0 ? body.slice(0, qi) : body;
+  const query = qi >= 0 ? body.slice(qi + 1) : '';
+  const bare = route.replace(/\/+$/, '');
+  if (PRIVATE.some((re) => re.test(route)) || /^\/(order-success|review)$/.test(bare)) {
+    return `${u.origin}${u.pathname}${u.search}#${route.split('/').slice(0, 2).join('/') || '/'}`;
+  }
+  if (!query) return href;
+  const kept = new URLSearchParams();
+  new URLSearchParams(query).forEach((v, k) => { if (!TYPED_KEYS.test(k)) kept.append(k, v); });
+  const qs = kept.toString();
+  const safe = `${u.origin}${u.pathname}${u.search}#${route}${qs ? `?${qs}` : ''}`;
+  return qs === query ? href : safe;
+}

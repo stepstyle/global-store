@@ -5,6 +5,7 @@ import { Facebook, Instagram, Twitter, MapPin, MessageCircle } from 'lucide-reac
 import Button from './Button';
 import { useCart } from '../App';
 import { STORE_PHONE_LOCAL, STORE_TEL_URL, STORE_WHATSAPP_URL } from '../config/contact';
+import { openCookieSettings } from './CookieBanner';
 
 const { Link } = ReactRouterDOM as any;
 
@@ -217,6 +218,10 @@ const Footer: React.FC = () => {
           </p>
 
           <div className="flex flex-wrap justify-center gap-4 sm:gap-6 items-center order-1 md:order-2">
+            {/* the cookie choice can be changed (or withdrawn) at any time */}
+            <button type="button" onClick={openCookieSettings} data-testid="footer-cookie-settings" className="underline-offset-2 hover:underline hover:text-ink-200 transition-colors font-semibold">
+              {L('إعدادات ملفات الارتباط', 'Cookie settings')}
+            </button>
             <a href={STORE_INFO.phoneTel} className="flex items-center gap-1.5 hover:text-ink-200 transition-colors" aria-label="Call support">
               <span>📞</span>
               <span dir="ltr" className="font-semibold tracking-wider">{STORE_INFO.phoneDisplay}</span>

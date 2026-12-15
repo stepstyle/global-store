@@ -6,6 +6,7 @@ import React, { useEffect, useState } from 'react';
 import { doc, onSnapshot, setDoc, serverTimestamp, Timestamp } from 'firebase/firestore';
 import { getFirestoreDb, getFirebaseAuth } from '../services/firebase';
 import { CYCLE_HOURS, cycleInfo, formatLeft } from '../services/offerTimer';
+import { syncClock, trustedNow } from '../services/trustedClock';
 import { useCart } from '../App';
 import { checkIsAdmin } from './AdminGuard';
 
@@ -26,7 +27,7 @@ const OfferTimerSwitch: React.FC = () => {
 
 const OfferTimerControl: React.FC = () => {
   const [s, setS] = useState<State>({ loading: true, enabled: false, startedAtMs: null, error: null, saving: false });
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => trustedNow());
 
   useEffect(() => {
     const db = getFirestoreDb();
@@ -48,7 +49,8 @@ const OfferTimerControl: React.FC = () => {
 
   useEffect(() => {
     if (!s.enabled) return undefined;
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    void syncClock();
+    const id = window.setInterval(() => setNow(trustedNow()), 1000);
     return () => window.clearInterval(id);
   }, [s.enabled]);
 

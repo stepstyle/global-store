@@ -20,16 +20,29 @@ const bundle = (entry, name) => {
   return file;
 };
 
-function fakeWindow(href) {
-  const store = new Map(); const timers = [];
+// fbevents.js "loads" at once (autoLoad) or when the test says so (pixelLoaded()): then fbq runs calls itself
+// (callMethod) — here it records them in fbq.queue, and the address it would read at that instant (seenHref)
+function fakeWindow(href, { autoLoad = true } = {}) {
+  const store = new Map(); const timers = []; const pending = [];
+  const seenHref = [];
+  const pixelLoaded = () => {
+    const n = globalThis.window.fbq;
+    n.callMethod = function () { if (arguments[0] === 'track' || arguments[0] === 'trackCustom') seenHref.push(globalThis.window.location.href); n.queue.push(arguments); };
+    for (const el of pending.splice(0)) el.onload?.();
+  };
   globalThis.window = {
+    history: { state: { idx: 3 }, replaceState(st, _t, url) { this.state = st; globalThis.window.location.href = url; } },
     location: { href },
     localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
     sessionStorage: { getItem: () => null, setItem: () => {} },
     setTimeout: (fn) => { timers.push(fn); return timers.length; },
   };
-  globalThis.document = { title: 't', head: { appendChild: () => {} }, createElement: () => ({}) };
-  return { store, flush: () => { while (timers.length) timers.shift()(); } };
+  globalThis.document = {
+    title: 't', cookie: '',
+    head: { appendChild: (el) => { if (String(el.src || '').includes('fbevents')) { pending.push(el); if (autoLoad) pixelLoaded(); } } },
+    createElement: () => ({}),
+  };
+  return { store, seenHref, pixelLoaded, flush: () => { while (timers.length) timers.shift()(); } };
 }
 const metaCalls = () => (window.fbq?.queue || []).map((a) => Array.from(a)).filter((a) => a[0] === 'track' || a[0] === 'trackCustom').map((a) => [a[1], a[2]?.content_ids?.[0] ?? null]);
 
@@ -103,4 +116,72 @@ test('form guard: a touched <form> without an action gets "/" (GA form_destinati
   handlers.submit[0]({ target: { closest: () => { throw new Error('odd node'); } } });
   assert.equal(bare.attrs.action, '/');
   assert.equal(withAction.attrs.action, '/search');
+});
+
+test('search words never reach the Pixel: the address is swapped for the instant of the call, then put back', async () => {
+  const { store, seenHref } = fakeWindow('https://dairsharaf.com/?fbclid=F1#/shop?search=%D8%AF%D9%81%D8%AA%D8%B1&category=Stationery');
+  const T = await import(pathToFileURL(bundle('tracking.ts', 'mc7')).href);
+  store.set('anta_cookie_consent_v1', 'accepted');
+  T.loadTracking();
+  T.sendMetaEvent({ cmd: 'track', name: 'AddToCart', params: { content_ids: ['p-9'], value: 2, currency: 'JOD' } });
+  assert.deepEqual(metaCalls(), [['PageView', null], ['AddToCart', 'p-9']]);
+  assert.ok(seenHref.length >= 2);
+  for (const h of seenHref) {
+    assert.equal(h, 'https://dairsharaf.com/?fbclid=F1#/shop?category=Stationery', 'search removed, filter + fbclid kept');
+  }
+  assert.equal(window.location.href, 'https://dairsharaf.com/?fbclid=F1#/shop?search=%D8%AF%D9%81%D8%AA%D8%B1&category=Stationery', 'address put back');
+  assert.deepEqual(window.history.state, { idx: 3 }, 'router state untouched');
+});
+
+test('calls made before fbevents.js has loaded wait, then run in order with a SAFE address (never the later page\'s private one)', async () => {
+  const { store, seenHref, pixelLoaded } = fakeWindow('https://dairsharaf.com/#/shop?search=secret', { autoLoad: false });
+  const T = await import(pathToFileURL(bundle('tracking.ts', 'mc8')).href);
+  store.set('anta_cookie_consent_v1', 'accepted');
+  T.loadTracking();
+  T.sendMetaEvent({ cmd: 'track', name: 'AddToCart', params: { content_ids: ['p-1'], value: 1, currency: 'JOD' } });
+  assert.deepEqual(metaCalls(), [], 'nothing handed to the Pixel before it has loaded');
+  window.location.href = 'https://dairsharaf.com/#/order-success/ORD-123-SECRET';
+  pixelLoaded();
+  assert.deepEqual(metaCalls(), [['PageView', null], ['AddToCart', 'p-1']]);
+  for (const h of seenHref) assert.ok(!/secret|ORD-123/i.test(h), h);
+});
+
+test('consent withdrawn: nothing more to GA or Meta (also nothing waiting), cookies deleted; consent again -> back on', async () => {
+  const { store, flush } = fakeWindow('https://dairsharaf.com/#/product/p-1');
+  const T = await import(pathToFileURL(bundle('tracking.ts', 'mc9')).href);
+  store.set('anta_cookie_consent_v1', 'accepted');
+  const gaCalls = () => (window.dataLayer || []).map((a) => Array.from(a));
+  T.loadTracking();
+  const before = metaCalls().length;
+  const fbqCalls = [];
+  const realFbq = window.fbq;
+  window.fbq = function () { fbqCalls.push(Array.from(arguments)); return realFbq.apply(this, arguments); };
+  Object.assign(window.fbq, realFbq);
+  document.cookie = '_ga=GA1.1.1; _ga_E4P313LDJ0=GS1; _fbp=fb.1.2; other=keep';
+  const set = [];
+  let jar = document.cookie;
+  Object.defineProperty(document, 'cookie', { get: () => jar, set: (v) => { set.push(v); }, configurable: true });
+  window.location.hostname = 'www.dairsharaf.com';
+  store.set('anta_cookie_consent_v1', 'declined');
+  T.revokeTracking();
+  assert.equal(window['ga-disable-G-E4P313LDJ0'], true, 'GA switched off for the property');
+  assert.ok(gaCalls().some((a) => a[0] === 'consent' && a[1] === 'update' && a[2].analytics_storage === 'denied'));
+  assert.ok(fbqCalls.some((a) => a[0] === 'consent' && a[1] === 'revoke'));
+  for (const n of ['_ga', '_ga_E4P313LDJ0', '_fbp']) {
+    assert.ok(set.some((v) => v.startsWith(n + '=;') && /domain=\.dairsharaf\.com/.test(v)), n + ' deleted on .dairsharaf.com');
+  }
+  assert.ok(!set.some((v) => v.startsWith('other=')), 'other cookies kept');
+  // after the withdrawal: no route PageView, no commerce event
+  window.location.href = 'https://dairsharaf.com/#/product/p-2';
+  T.trackRoute(); flush();
+  assert.equal(T.sendMetaEvent({ cmd: 'track', name: 'AddToCart', params: { content_ids: ['p-2'], value: 1, currency: 'JOD' } }), 'dropped');
+  assert.equal(metaCalls().length, before, 'nothing new to Meta');
+  const gaPv = gaCalls().filter((a) => a[0] === 'event' && a[1] === 'page_view').length;
+  // consent again on the same page -> GA flag off, consent granted, one PageView for this page
+  store.set('anta_cookie_consent_v1', 'accepted');
+  T.loadTracking();
+  assert.equal(window['ga-disable-G-E4P313LDJ0'], false);
+  assert.ok(fbqCalls.some((a) => a[0] === 'consent' && a[1] === 'grant'));
+  assert.equal(gaCalls().filter((a) => a[0] === 'event' && a[1] === 'page_view').length, gaPv + 1);
+  assert.equal(metaCalls().length, before + 1);
 });
