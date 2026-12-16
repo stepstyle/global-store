@@ -19,8 +19,44 @@ let loaded = false;
 // router sees nothing). Calls made before fbevents.js has loaded would be run LATER by the Pixel, with whatever address
 // is current then: they wait here instead and run (in order, through the same swap) once it has loaded.
 const metaWaiting: unknown[][] = [];
+// fbevents.js itself is not enough: right after it loads, the Pixel still fetches its settings (signals/config/…) and
+// plugins (the Conversions API Gateway) and HOLDS events until they arrive — reading the address only then, after the swap
+// was undone (release audit 2026-12-16: the landing PageView carried #/shop?search=…). So calls wait until every
+// connect.facebook.net script has loaded and nothing new has started for 300 ms ("settled"). If that never happens
+// within 15 s (a plugin blocked), calls on a private / search address are DROPPED; others are sent as usual.
+let fbSettled = false;
+let fbDegraded = false;
+let settleTimer: ReturnType<typeof setInterval> | null = null;
+function pixelScriptsLoaded(): boolean {
+  try {
+    const scripts = Array.from(document.querySelectorAll('script[src*="connect.facebook.net"]')) as HTMLScriptElement[];
+    if (!scripts.length) return false;
+    const done = new Set(performance.getEntriesByType('resource').map((e) => e.name));
+    return scripts.every((x) => done.has(x.src));
+  } catch { return false; }
+}
+function waitForPixelSettled(): void {
+  if (fbSettled || settleTimer || typeof window === 'undefined') return;
+  const started = Date.now();
+  let stable = 0;
+  let lastCount = -1;
+  settleTimer = setInterval(() => {
+    let count = -2;
+    try { count = document.querySelectorAll('script[src*="connect.facebook.net"]').length; } catch { /* no DOM */ }
+    stable = pixelScriptsLoaded() && count === lastCount ? stable + 1 : 0;
+    lastCount = count;
+    const timedOut = Date.now() - started > 15_000;
+    if (stable >= 3 || timedOut) {
+      if (settleTimer) clearInterval(settleTimer);
+      settleTimer = null;
+      fbSettled = true;
+      fbDegraded = timedOut && stable < 3;
+      flushMeta();
+    }
+  }, 100);
+}
 function fbReady(w: any): boolean {
-  return !!w.fbq && typeof w.fbq.callMethod === 'function';
+  return !!w.fbq && typeof w.fbq.callMethod === 'function' && fbSettled;
 }
 function fbqSafe(...args: unknown[]): void {
   const w = window as any;
@@ -29,6 +65,7 @@ function fbqSafe(...args: unknown[]): void {
   const href = String(window.location?.href || '');
   const safe = metaSafeHref(href);
   if (safe === href) { w.fbq(...args); return; }
+  if (fbDegraded) return; // the Pixel may still hold events: never risk it reading the private address
   const h = window.history;
   const state = h.state;
   try {
@@ -40,7 +77,9 @@ function fbqSafe(...args: unknown[]): void {
 }
 function flushMeta(): void {
   const w = window as any;
-  if (!fbReady(w) || !gaLive) { if (!gaLive) metaWaiting.length = 0; return; }
+  if (!gaLive) { metaWaiting.length = 0; return; }
+  if (!fbSettled) { waitForPixelSettled(); return; }
+  if (!fbReady(w)) return;
   for (const args of metaWaiting.splice(0)) { try { fbqSafe(...args); } catch { /* next */ } }
 }
 
