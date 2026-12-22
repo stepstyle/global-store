@@ -77,8 +77,11 @@ const CookieBanner: React.FC = () => {
     safeStorage.set(COOKIE_KEY, 'declined');
     setShow(false);
     setReopened(null);
-    // consent WITHDRAWN: stop everything at once and delete the measurement cookies
-    if (before === 'accepted') revokeTracking();
+    // consent WITHDRAWN: stop everything at once and delete the measurement cookies; if GA / the Pixel were already
+    // running on this page, reload it (the choice is saved above) so none of their code stays in memory
+    if (before === 'accepted' && revokeTracking()) {
+      try { window.location.reload(); } catch { /* nothing */ }
+    }
   }, []);
 
   useEffect(() => {

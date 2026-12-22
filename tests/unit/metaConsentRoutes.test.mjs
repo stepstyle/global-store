@@ -170,7 +170,7 @@ test('consent withdrawn: nothing more to GA or Meta (also nothing waiting), cook
   Object.defineProperty(document, 'cookie', { get: () => jar, set: (v) => { set.push(v); }, configurable: true });
   window.location.hostname = 'www.dairsharaf.com';
   store.set('anta_cookie_consent_v1', 'declined');
-  T.revokeTracking();
+  assert.equal(T.revokeTracking(), true, 'scripts were loaded on this page: the banner reloads it');
   assert.equal(window['ga-disable-G-E4P313LDJ0'], true, 'GA switched off for the property');
   assert.ok(gaCalls().some((a) => a[0] === 'consent' && a[1] === 'update' && a[2].analytics_storage === 'denied'));
   assert.ok(fbqCalls.some((a) => a[0] === 'consent' && a[1] === 'revoke'));

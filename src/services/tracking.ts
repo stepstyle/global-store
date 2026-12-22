@@ -276,18 +276,23 @@ export function clearTrackingCookies(doc: { cookie: string } = document, host: s
 /**
  * Consent withdrawn: from this moment NOTHING more is sent — no GA hit (Google's official per-property switch-off flag
  * + consent mode «denied»), no Pixel event (fbq consent revoke + every call of this file is dropped), nothing waiting is
- * sent later, and the GA / Pixel cookies are deleted. The scripts already downloaded stay in memory but are silenced;
- * the next page load does not load them at all (the stored choice is «declined»).
+ * sent later, and the GA / Pixel cookies are deleted. The next page load does not load the scripts at all (the stored
+ * choice is «declined»).
+ * Returns true when the scripts were already loaded on this page: the caller then RELOADS the page. gtag.js keeps its own
+ * automatic measurement (scroll, …) running after config and ignores ga-disable / consent «denied» for it (release check
+ * 2026-12-22: a GA "scroll" hit ~5 s after «رفض»), so only a page without the scripts is guaranteed silent.
  */
-export function revokeTracking(): void {
+export function revokeTracking(): boolean {
+  const hadScripts = loaded;
   gaLive = false;
   pendingView = null;
   metaWaiting.length = 0;
   lastGaPage = ''; lastMetaRoute = '';
-  if (typeof window === 'undefined') return;
+  if (typeof window === 'undefined') return hadScripts;
   const w = window as any;
   w[`ga-disable-${GA_MEASUREMENT_ID}`] = true;
   try { w.gtag?.('consent', 'update', CONSENT_DENIED); } catch { /* nothing */ }
   try { w.fbq?.('consent', 'revoke'); } catch { /* nothing */ }
   try { clearTrackingCookies(); } catch { /* nothing */ }
+  return hadScripts;
 }
