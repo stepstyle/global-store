@@ -55,6 +55,10 @@ function waitForPixelSettled(): void {
     }
   }, 100);
 }
+/** tests only: has the Pixel settled (and is anything still waiting)? */
+export function __pixelState(): { settled: boolean; degraded: boolean; waiting: number } {
+  return { settled: fbSettled, degraded: fbDegraded, waiting: metaWaiting.length };
+}
 function fbReady(w: any): boolean {
   return !!w.fbq && typeof w.fbq.callMethod === 'function' && fbSettled;
 }

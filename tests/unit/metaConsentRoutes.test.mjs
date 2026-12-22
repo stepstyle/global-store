@@ -49,7 +49,8 @@ function fakeWindow(href, { autoLoad = true } = {}) {
   return { store, seenHref, pixelLoaded, scripts, flush: () => { while (timers.length) timers.shift()(); } };
 }
 // the Pixel is 'settled' (tracking.ts) once its scripts have loaded and nothing changed for 300 ms
-const settle = () => new Promise((r) => setTimeout(r, 500));
+// waits for the real state, not a fixed time (timers run late when the machine is busy); at most 5 s
+const settle = async (mod) => { for (let i = 0; i < 100 && !(mod?.__pixelState?.().settled); i++) await new Promise((r) => setTimeout(r, 50)); await new Promise((r) => setTimeout(r, 20)); };
 const metaCalls = () => (window.fbq?.queue || []).map((a) => Array.from(a)).filter((a) => a[0] === 'track' || a[0] === 'trackCustom').map((a) => [a[1], a[2]?.content_ids?.[0] ?? null]);
 
 test('no choice yet on a product page -> nothing sent; «موافق» -> PageView then the kept ViewContent (once)', async () => {
@@ -58,10 +59,10 @@ test('no choice yet on a product page -> nothing sent; «موافق» -> PageVie
   assert.equal(T.sendMetaEvent({ cmd: 'track', name: 'ViewContent', params: { content_ids: ['p-1'], value: 19, currency: 'JOD' } }), 'dropped');
   assert.equal(window.fbq, undefined, 'no Pixel before consent');
   store.set('anta_cookie_consent_v1', 'accepted');
-  T.loadTracking(); await settle();
+  T.loadTracking(); await settle(T);
   assert.deepEqual(metaCalls(), [['PageView', null], ['ViewContent', 'p-1']]);
   assert.equal(window.fbq.disablePushState, true, 'automatic PageView on address changes is off');
-  T.loadTracking(); await settle();
+  T.loadTracking(); await settle(T);
   assert.deepEqual(metaCalls(), [['PageView', null], ['ViewContent', 'p-1']], 'a second accept repeats nothing');
 });
 
@@ -71,7 +72,7 @@ test('accepted after moving to another page -> the old product view is NOT sent'
   T.sendMetaEvent({ cmd: 'track', name: 'ViewContent', params: { content_ids: ['p-2'] } });
   window.location.href = 'https://dairsharaf.com/#/cart';
   store.set('anta_cookie_consent_v1', 'accepted');
-  T.loadTracking(); await settle();
+  T.loadTracking(); await settle(T);
   assert.deepEqual(metaCalls(), [['PageView', null]]);
 });
 
@@ -88,7 +89,7 @@ test('route PageViews by hand: one per new route, none on private routes (review
   const { store, flush } = fakeWindow('https://dairsharaf.com/#/review/ORD-AB12CD-EF34GH/SECRETTOKEN123');
   store.set('anta_cookie_consent_v1', 'accepted');
   const T = await import(pathToFileURL(bundle('tracking.ts', 'mc4')).href);
-  T.loadTracking(); await settle();
+  T.loadTracking(); await settle(T);
   assert.deepEqual(metaCalls(), [], 'landing on a review link: no Meta PageView');
   const go = (h) => { window.location.href = `https://dairsharaf.com/${h}`; T.trackRoute(); flush(); };
   go('#/shop'); go('#/shop'); go('#/product/p-9'); go('#/order-success/ORD-AB12CD-EF34GH'); go('#/tracking?id=ORD-AB12CD-EF34GH'); go('#/checkout');
@@ -128,7 +129,7 @@ test('search words never reach the Pixel: the address is swapped for the instant
   const { store, seenHref } = fakeWindow('https://dairsharaf.com/?fbclid=F1#/shop?search=%D8%AF%D9%81%D8%AA%D8%B1&category=Stationery');
   const T = await import(pathToFileURL(bundle('tracking.ts', 'mc7')).href);
   store.set('anta_cookie_consent_v1', 'accepted');
-  T.loadTracking(); await settle();
+  T.loadTracking(); await settle(T);
   T.sendMetaEvent({ cmd: 'track', name: 'AddToCart', params: { content_ids: ['p-9'], value: 2, currency: 'JOD' } });
   assert.deepEqual(metaCalls(), [['PageView', null], ['AddToCart', 'p-9']]);
   assert.ok(seenHref.length >= 2);
@@ -143,11 +144,11 @@ test('calls made before fbevents.js has loaded wait, then run in order with a SA
   const { store, seenHref, pixelLoaded } = fakeWindow('https://dairsharaf.com/#/shop?search=secret', { autoLoad: false });
   const T = await import(pathToFileURL(bundle('tracking.ts', 'mc8')).href);
   store.set('anta_cookie_consent_v1', 'accepted');
-  T.loadTracking(); await settle();
+  T.loadTracking(); await settle(T);
   T.sendMetaEvent({ cmd: 'track', name: 'AddToCart', params: { content_ids: ['p-1'], value: 1, currency: 'JOD' } });
   assert.deepEqual(metaCalls(), [], 'nothing handed to the Pixel before it has loaded');
   window.location.href = 'https://dairsharaf.com/#/order-success/ORD-123-SECRET';
-  pixelLoaded(); await settle();
+  pixelLoaded(); await settle(T);
   assert.deepEqual(metaCalls(), [['PageView', null], ['AddToCart', 'p-1']]);
   for (const h of seenHref) assert.ok(!/secret|ORD-123/i.test(h), h);
 });
@@ -157,7 +158,7 @@ test('consent withdrawn: nothing more to GA or Meta (also nothing waiting), cook
   const T = await import(pathToFileURL(bundle('tracking.ts', 'mc9')).href);
   store.set('anta_cookie_consent_v1', 'accepted');
   const gaCalls = () => (window.dataLayer || []).map((a) => Array.from(a));
-  T.loadTracking(); await settle();
+  T.loadTracking(); await settle(T);
   const before = metaCalls().length;
   const fbqCalls = [];
   const realFbq = window.fbq;
@@ -185,7 +186,7 @@ test('consent withdrawn: nothing more to GA or Meta (also nothing waiting), cook
   const gaPv = gaCalls().filter((a) => a[0] === 'event' && a[1] === 'page_view').length;
   // consent again on the same page -> GA flag off, consent granted, one PageView for this page
   store.set('anta_cookie_consent_v1', 'accepted');
-  T.loadTracking(); await settle();
+  T.loadTracking(); await settle(T);
   assert.equal(window['ga-disable-G-E4P313LDJ0'], false);
   assert.ok(fbqCalls.some((a) => a[0] === 'consent' && a[1] === 'grant'));
   assert.equal(gaCalls().filter((a) => a[0] === 'event' && a[1] === 'page_view').length, gaPv + 1);
