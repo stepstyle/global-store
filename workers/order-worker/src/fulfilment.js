@@ -28,6 +28,7 @@ import { planInventory, planRestock } from './inventory.js';
 import { reservationWrites } from './reservations.js';
 import { wheelStatusWrites } from './wheel.js';
 import { decideOrder } from './approval.js';
+import { deliveryFields, returnFields, cancelFields } from './metaPurchase.js';
 import { log } from './http.js';
 
 export const ORDER_STATUSES = Object.freeze(['new', 'processing', 'shipped', 'delivered', 'cancelled']);
@@ -209,8 +210,13 @@ export async function changeOrderStatus(fs, cfg, { orderId, status, confirmRetur
     // prize wheel (only orders whose ledger carries `wheel`): prize consumed / given back, chance granted / revoked
     const wheelW = await wheelStatusWrites(fs, LP, orderId, from, status, at);
     const conversion = convert ? { stockPolicy: 'on_delivery', convertedFrom: 'on_acceptance', convertedAt: at, convertedBy: by, decision: 'auto' } : {};
+    // Meta «Purchase» (src/metaPurchase.js): recorded IN THIS commit — delivered: the record (sent later by the cron, never
+    // here); a return: closed, never (re)sent; cancelled before delivery: the matching data dropped. No network call here.
+    const metaW = status === 'delivered' ? await deliveryFields(orderId, L, at, cfg)
+      : status === 'cancelled' && from === 'delivered' ? returnFields(L, at)
+        : status === 'cancelled' ? cancelFields(L, at) : {};
     const writes = [
-      ledgerUpdate(fs, orderId, ledgerDoc, { ...eff.ledgerFields, ...conversion, inventory: eff.nextInv, statusHistory: history }),
+      ledgerUpdate(fs, orderId, ledgerDoc, { ...eff.ledgerFields, ...conversion, ...metaW, inventory: eff.nextInv, statusHistory: history }),
       orderUpdate(fs, orderId, orderDoc, {
         status, seenByAdmin: true, inventory: { policy: LP.stockPolicy, state: eff.nextInv },
         ...(convert ? { approval: { policy: 'off', state: 'auto', convertedFrom: 'on_acceptance', convertedAt: at } } : {}),
@@ -295,8 +301,9 @@ export async function syncDirectStatusChanges(fs, cfg) {
       continue;
     }
     const wheelW = await wheelStatusWrites(fs, L, orderId, 'shipped', to, at);
+    const metaW = to === 'delivered' ? await deliveryFields(orderId, L, at, cfg) : cancelFields(L, at);
     const writes = [
-      ledgerUpdate(fs, orderId, ledgerDoc, { ...eff.ledgerFields, inventory: eff.nextInv, syncedAt: at, syncedStatus: orderDoc.exists ? to : 'deleted', syncProblem: null }),
+      ledgerUpdate(fs, orderId, ledgerDoc, { ...eff.ledgerFields, ...metaW, inventory: eff.nextInv, syncedAt: at, syncedStatus: orderDoc.exists ? to : 'deleted', syncProblem: null }),
       ...(orderDoc.exists ? [orderUpdate(fs, orderId, orderDoc, { inventory: { policy: 'on_delivery', state: eff.nextInv } })] : []),
       ...eff.writes,
       ...wheelW,

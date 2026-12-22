@@ -16,7 +16,7 @@
 import { GOOGLE_SECURETOKEN_JWKS_URL } from './auth.js';
 
 export const PROD_PROJECT_ID = 'antastore1-82b50';
-export const WORKER_VERSION = 'v2.6.0-wheel-dec-campaign';
+export const WORKER_VERSION = 'v2.7.0-meta-purchase';
 export const STAGING_PROJECT_RE = /^[a-z][a-z0-9-]{2,22}-staging$/;
 export const SINK_HOST_RE = /^anta-notify-sink-staging\.[a-z0-9-]+\.workers\.dev$/;
 export const TURNSTILE_TEST_SECRETS = [
@@ -251,6 +251,30 @@ export function loadConfig(env = {}) {
   const autoHashSecret = str(env.AUTO_APPROVAL_HASH_SECRET);
   if (autoHashSecret && autoHashSecret.length < 32) errors.push('AUTO_APPROVAL_HASH_SECRET must be at least 32 characters');
 
+  // ---- Meta «Purchase» on delivery through the Conversions API (src/metaPurchase.js) ---------------------------------
+  // off (default): every delivery is recorded for the store's own net sales, nothing is ever sent.
+  // test: sent with META_TEST_EVENT_CODE (Meta «Test events» only).  live: real events.
+  // META_CAPI_TOKEN is a SECRET (wrangler secret put) — never a [vars] value, never logged, never returned.
+  // local: the Graph URL must be a loopback mock; staging: off only; production: graph.facebook.com only.
+  const metaMode = oneOf(env.META_CAPI_MODE, ['off', 'test', 'live'], 'off');
+  if (!metaMode) errors.push('META_CAPI_MODE must be off|test|live');
+  const metaUrl = str(env.META_CAPI_URL) || (isProd ? 'https://graph.facebook.com' : '');
+  const metaToken = str(env.META_CAPI_TOKEN);
+  const metaPixelId = str(env.META_PIXEL_ID);
+  const metaGraphVersion = str(env.META_GRAPH_VERSION) || 'v23.0';
+  const metaTestCode = str(env.META_TEST_EVENT_CODE);
+  if (metaMode && metaMode !== 'off') {
+    if (!/^\d{6,20}$/.test(metaPixelId)) errors.push('META_CAPI_MODE requires a numeric META_PIXEL_ID');
+    if (metaToken.length < 20 || /REPLACE_WITH_/.test(metaToken)) errors.push('META_CAPI_MODE requires the META_CAPI_TOKEN secret');
+    if (!/^v\d{1,2}\.\d$/.test(metaGraphVersion)) errors.push('META_GRAPH_VERSION must look like v23.0');
+    if (metaMode === 'test' && !/^TEST\d{2,12}$/.test(metaTestCode)) errors.push('META_CAPI_MODE=test requires META_TEST_EVENT_CODE (TESTxxxxx)');
+    if (environment === 'local' && !LOCAL_URL.test(metaUrl)) errors.push('local requires META_CAPI_URL on 127.0.0.1/localhost');
+    if (isStaging) errors.push('staging requires META_CAPI_MODE=off (never a real Meta dataset)');
+    if (isProd && httpsHost(metaUrl) !== 'graph.facebook.com') errors.push('production META_CAPI_URL must be https://graph.facebook.com');
+  }
+  const eventSourceUrl = str(env.META_EVENT_SOURCE_URL) || 'https://dairsharaf.com/';
+  if (!HTTPS_URL.test(eventSourceUrl)) errors.push('META_EVENT_SOURCE_URL must be https');
+
   return {
     ok: errors.length === 0,
     errors,
@@ -315,6 +339,22 @@ export function loadConfig(env = {}) {
     // verified-purchase reviews (src/reviews.js): how long a private review link sent to a customer stays valid
     reviewLinkDays: Math.max(1, Math.min(365, num(env.REVIEW_LINK_DAYS, 90))),
     currency,
+    metaCapi: {
+      mode: metaMode || 'off',
+      url: metaUrl,
+      token: metaToken,
+      pixelId: metaPixelId,
+      graphVersion: metaGraphVersion,
+      testEventCode: metaTestCode,
+      eventSourceUrl,
+      // one cron run sends at most this many (Workers Free subrequest budget: ~4 subrequests each)
+      perRun: Math.max(1, Math.min(10, num(env.META_CAPI_PER_RUN, 2))),
+      maxAttempts: Math.max(1, Math.min(20, num(env.META_CAPI_MAX_ATTEMPTS, 8))),
+      retryBaseMs: num(env.META_CAPI_RETRY_BASE_MS, 5 * 60 * 1000),
+      sendTimeoutMs: Math.max(1000, Math.min(30_000, num(env.META_CAPI_TIMEOUT_MS, 10_000))),
+      // a claimed record whose sender stopped is due again after this (must outlive the send timeout)
+      leaseMs: Math.max(1_000, num(env.META_CAPI_LEASE_MS, 60_000)),
+    },
     autoApprovalMode,
     autoApproval: {
       hashSecret: autoHashSecret,

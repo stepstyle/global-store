@@ -36,6 +36,7 @@ import { reviewState, submitReview, eligibleOrders, createReviewLink, moderateRe
 import { wheelState, wheelPublic, spinWheel, expireUnclaimedPrizes } from './wheel.js';
 import { adminWheelGet, adminWheelSave, adminWheelSpins } from './wheel-admin.js';
 import { guestSpin, guestState, claimGuest, releaseExpiredGuestHolds } from './wheel-guest.js';
+import { sendPendingPurchases, withdrawMetaConsent, purchaseSummary } from './metaPurchase.js';
 
 const STATUS_PATH = /^\/orders\/([^/]+)\/status$/;
 const ADMIN_STATUS_PATH = /^\/admin\/orders\/([^/]+)\/status$/;
@@ -188,8 +189,32 @@ async function handle(request, env, ctx, cfg) {
     const rawOrder = body && typeof body === 'object' ? body.order ?? body : null;
     // tracking-key HASH chosen by the customer's browser (outside the order: not part of the payload hash)
     // wheelSpinId: a prize won on the wheel (WHEEL_MODE=test); re-checked server-side against the verified account
-    const r = await createOrder(fs, cfg, rawOrder, ctx, auth, { trackingKeyHash: body?.trackingKeyHash, wheelSpinId: body?.wheelSpinId ?? null, wheelGuestTicket: body?.wheelGuestTicket ?? null, turnstileVerified });
+    const r = await createOrder(fs, cfg, rawOrder, ctx, auth, { trackingKeyHash: body?.trackingKeyHash, wheelSpinId: body?.wheelSpinId ?? null, wheelGuestTicket: body?.wheelGuestTicket ?? null, turnstileVerified,
+      // Meta matching (src/metaPurchase.js): kept only with the browser's explicit cookie consent; never part of the order
+      metaMatch: body?.metaMatch ?? null, ip, ua: request.headers.get('user-agent') || '' });
     return reply(r.body, r.status);
+  }
+
+  // ---------------- Meta: cookie consent withdrawn on a device that placed orders (src/metaPurchase.js) -------------
+  // body { withdraw: [{ id, key }] } — each order is proven by its tracking key; the answer never says which exist
+  if (url.pathname === '/orders/meta-consent') {
+    if (request.method !== 'POST') return reply({ ok: false, code: 'METHOD_NOT_ALLOWED' }, 405);
+    if (!(await allowRequest(env, cfg, 'status', ip))) return reply({ ok: false, code: 'RATE_LIMITED' }, 429);
+    const { body, error } = await readJsonBody(request, 8 * 1024);
+    if (error === 413) return reply({ ok: false, code: 'PAYLOAD_TOO_LARGE' }, 413);
+    if (error) return reply({ ok: false, code: 'INVALID_JSON' }, 400);
+    const r = await withdrawMetaConsent(fs, body?.withdraw);
+    return reply(r.body, r.status);
+  }
+  // ---------------- admin: the store's delivered / returned / net sales and what Meta received ----------------
+  if (url.pathname === '/admin/meta/purchases') {
+    if (request.method !== 'GET') return reply({ ok: false, code: 'METHOD_NOT_ALLOWED' }, 405);
+    if (!(await allowRequest(env, cfg, 'status', ip))) return reply({ ok: false, code: 'RATE_LIMITED' }, 429);
+    const who = await requireAdmin(request, fs, cfg);
+    if (!who.ok) return reply({ ok: false, code: who.code }, who.status);
+    const day = (s) => (/^\d{4}-\d{2}-\d{2}$/.test(String(s || '')) ? new Date(`${s}T00:00:00+03:00`) : null);
+    const summary = await purchaseSummary(fs, { from: day(url.searchParams.get('from')), to: day(url.searchParams.get('to')) });
+    return reply({ ok: true, mode: cfg.metaCapi.mode, summary });
   }
 
   // ---------------- order status ----------------
@@ -465,8 +490,11 @@ export default {
       const wheel = await expireUnclaimedPrizes(fs, cfg).catch((e) => ({ enabled: true, error: String(e?.message || e).slice(0, 120) }));
       // units held for guest tickets nobody claimed in time go back to the pool
       const guest = await releaseExpiredGuestHolds(fs, cfg).catch((e) => ({ enabled: true, error: String(e?.message || e).slice(0, 120) }));
-      log('cron.done', { retried, reconcile: rec.enabled, processed: rec.processed, skipped: rec.skipped.length, sync, wheel, guest });
-      return { retried, reconcile: rec, sync, wheel, guest };
+      // Meta «Purchase» of delivered orders (META_CAPI_MODE; off = no read at all). LAST, and a Meta outage / error only
+      // delays these events: it never blocks the jobs above, an order or a delivery
+      const meta = await sendPendingPurchases(fs, cfg).catch((e) => ({ enabled: true, error: String(e?.message || e).slice(0, 120) }));
+      log('cron.done', { retried, reconcile: rec.enabled, processed: rec.processed, skipped: rec.skipped.length, sync, wheel, guest, meta });
+      return { retried, reconcile: rec, sync, wheel, guest, meta };
     })();
     if (ctx?.waitUntil) ctx.waitUntil(job);
     return job;

@@ -4,6 +4,12 @@ import * as ReactRouterDOM from 'react-router-dom';
 import { ShieldCheck } from 'lucide-react';
 import { useCart } from '../App';
 import { loadTracking, revokeTracking } from '../services/tracking';
+import { notifyConsentWithdrawn, retryPendingWithdrawal } from '../services/metaConsent';
+import { BACKEND_ENABLED } from '../config/deployEnv';
+
+// the order Worker (Meta «Purchase» on delivery): told when the consent is withdrawn, for the orders placed on this device
+const WORKER_URL = BACKEND_ENABLED ? String(import.meta.env.VITE_WORKER_URL || '') : '';
+const localStore = () => { try { return typeof window !== 'undefined' ? window.localStorage : null; } catch { return null; } };
 
 const { Link, useLocation } = ReactRouterDOM as any;
 
@@ -79,8 +85,12 @@ const CookieBanner: React.FC = () => {
     setReopened(null);
     // consent WITHDRAWN: stop everything at once and delete the measurement cookies; if GA / the Pixel were already
     // running on this page, reload it (the choice is saved above) so none of their code stays in memory
-    if (before === 'accepted' && revokeTracking()) {
-      try { window.location.reload(); } catch { /* nothing */ }
+    if (before === 'accepted') {
+      const hadScripts = revokeTracking();
+      // the Worker forgets the matching data of this device's orders and never sends their Purchase (bounded wait;
+      // a failure is retried on the next page load). The cart and the checkout draft are untouched.
+      const told = WORKER_URL ? notifyConsentWithdrawn({ workerUrl: WORKER_URL, storage: localStore() }).catch(() => false) : Promise.resolve(true);
+      if (hadScripts) void told.finally(() => { try { window.location.reload(); } catch { /* nothing */ } });
     }
   }, []);
 
@@ -96,6 +106,8 @@ const CookieBanner: React.FC = () => {
 
   useEffect(() => {
     const choice = safeStorage.get(COOKIE_KEY) as CookieChoice | null;
+    // a withdrawal the Worker did not receive last time (offline, page closed): sent again now
+    if (WORKER_URL) void retryPendingWithdrawal({ workerUrl: WORKER_URL, storage: localStore(), choice })?.catch(() => false);
     // Accepted on an earlier visit → load analytics. Declined or no choice yet → nothing is loaded.
     if (choice === 'accepted') loadTracking();
     if (choice === 'accepted' || choice === 'declined') return;
@@ -144,8 +156,8 @@ const CookieBanner: React.FC = () => {
         <ShieldCheck size={18} strokeWidth={2.5} className="shrink-0 text-secondary-light" aria-hidden="true" />
         <p className="flex-1 min-w-0 text-[12.5px] leading-snug text-slate-200">
           {language === 'ar'
-            ? 'نستخدم ملفات الارتباط لتحسين تجربتك وتحليل الزيارات والإعلانات.'
-            : 'We use cookies to improve your experience, analyse traffic and personalise ads.'}{' '}
+            ? 'نستخدم ملفات الارتباط للإحصاءات والإعلانات فقط إذا وافقت. يمكنك الرفض والتسوق والطلب كالمعتاد.'
+            : 'We use cookies for statistics and ads only if you agree. You can decline and still shop and order as usual.'}{' '}
           {reopened && (
             <span className="font-bold text-white" data-testid="cookie-current">
               {language === 'ar'
@@ -165,7 +177,8 @@ const CookieBanner: React.FC = () => {
           type="button"
           onClick={decline}
           data-testid="cookie-decline"
-          className="shrink-0 h-10 px-3 rounded-xl text-[13px] font-bold text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+          // as easy to see and to press as «موافق» (same height, a visible outline, white text): refusing is a real choice
+          className="shrink-0 h-10 px-3.5 rounded-xl text-[13px] font-extrabold text-white border border-white/50 hover:bg-white/10 transition-colors"
         >
           {t('decline')}
         </button>

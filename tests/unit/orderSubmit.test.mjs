@@ -821,3 +821,22 @@ test('wheel prize, GUEST checkout: the ticket travels next to a GUEST order only
   await submitOrder(order(), opts({ getWheelGuestTicket: () => 'short' }), deps(m));
   assert.equal('wheelGuestTicket' in JSON.parse(m.creates()[0].body), false, 'malformed: not sent');
 });
+
+test('Meta matching (Purchase on delivery): next to the order ONLY with consent, read at each send, never inside the order', async () => {
+  const MM = { consent: 'granted', fbp: 'fb.1.1734900000000.5550001112' };
+  const g = fakeFetch([OK()]);
+  await submitOrder(order(), opts({ getMetaMatch: () => MM }), deps(g));
+  const body = JSON.parse(g.creates()[0].body);
+  assert.deepEqual(body.metaMatch, MM);
+  assert.equal('metaMatch' in body.order, false, 'never part of the order payload (hash unchanged)');
+  const n = fakeFetch([OK()]);
+  await submitOrder(order(), opts({ getMetaMatch: () => null }), deps(n));
+  assert.equal('metaMatch' in JSON.parse(n.creates()[0].body), false, 'no consent: nothing');
+  const bad = fakeFetch([OK()]);
+  await submitOrder(order(), opts({ getMetaMatch: () => ({ consent: 'denied', fbp: 'x' }) }), deps(bad));
+  assert.equal('metaMatch' in JSON.parse(bad.creates()[0].body), false, 'anything but an explicit grant: nothing');
+  const thrown = fakeFetch([OK()]);
+  await submitOrder(order(), opts({ getMetaMatch: () => { throw new Error('cookie access blocked'); } }), deps(thrown));
+  assert.equal(thrown.creates().length, 1, 'a failing getter never blocks the order');
+  assert.equal('metaMatch' in JSON.parse(thrown.creates()[0].body), false);
+});

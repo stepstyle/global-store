@@ -15,11 +15,12 @@ import { log } from './http.js';
 import { loadGiftForOrder, openCampaign, phoneKey, prizeAdjustment, meetsMin, secondOrderWindowMs, firstDeliveryMs, accountSeqPath, accountSeqBump, accountSeqGuardedBump, GENERIC_GIFT_PRODUCT } from './wheel.js';
 import { redeemGuestForPhone, TICKET_RE } from './wheel-guest.js';
 import { TRACKING_KEY_HASH_RE, normalizeTrackingKey, hashTrackingKey, sameHex, projectSummary } from './tracking.js';
+import { metaMatchFor } from './metaPurchase.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const STATUS_ALLOWLIST = new Set(['new', 'processing', 'shipped', 'delivered', 'cancelled']);
 
-async function buildAndCommit(fs, cfg, { input, hash, mode, existingOrder, strippedFields, userIdWarning, verifiedUid = null, trackingKeyHash = null, wheel = null, accountSeq = null, autoFields = null }) {
+async function buildAndCommit(fs, cfg, { input, hash, mode, existingOrder, strippedFields, userIdWarning, verifiedUid = null, trackingKeyHash = null, wheel = null, accountSeq = null, autoFields = null, metaMatch = null }) {
   const v = input;
   const lines = v.items.map((it, index) => ({ index, productId: it.productId, variantId: it.variantId, quantity: it.quantity }));
   // WHEEL_MODE=test: a prize won on the wheel travels as ONE extra line (index 1000, price 0) — reserved with the
@@ -202,6 +203,9 @@ async function buildAndCommit(fs, cfg, { input, hash, mode, existingOrder, strip
           firstDeliveryHours: firstDeliveryMs(cfg) / 3_600_000,
         } }
       : {}),
+    // Meta «Purchase» on delivery (src/metaPurchase.js): the cookie-consent decision of the ordering browser, written
+    // ONCE with the ledger. Without consent: { consent: 'none' } and no matching data at all.
+    metaMatch: mode === 'created' && metaMatch ? metaMatch : { consent: 'none' },
     notifications: initialNotifications(cfg),
     notifyPending: true,
     // cron queue position: due now (oldest orders first); moved back after each run, removed when all channels are done
@@ -471,7 +475,7 @@ export async function createOrder(fs, cfg, rawOrder, ctx, auth = null, extra = {
     }
 
     // Owner is decided ONCE, here, at creation. A replay (ledger exists, above) or an adoption never changes it.
-    const r = await buildAndCommit(fs, cfg, { input, hash, mode, existingOrder, strippedFields: parsed.strippedFields, userIdWarning, verifiedUid: mode === 'created' ? verifiedUid : null, trackingKeyHash, wheel, accountSeq, autoFields });
+    const r = await buildAndCommit(fs, cfg, { input, hash, mode, existingOrder, strippedFields: parsed.strippedFields, userIdWarning, verifiedUid: mode === 'created' ? verifiedUid : null, trackingKeyHash, wheel, accountSeq, autoFields, metaMatch: metaMatchFor(extra?.metaMatch, { ip: extra?.ip, ua: extra?.ua }) });
     if (r.ok) {
       // auto-approval review FIRST (so the Telegram message shows the real state), then the notifications.
       // A review that cannot finish leaves the marker 'queued': the notification waits and the cron finishes it.

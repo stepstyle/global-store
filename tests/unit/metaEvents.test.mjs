@@ -13,7 +13,8 @@ const store = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? 
 const setup = (over = {}) => { const calls = []; const local = store(); const session = store(); let t = 1000;
   const ev = createMetaEvents({ sink: (c) => calls.push(c), local, session, now: () => t, ...over });
   return { ev, calls, local, session, tick: (ms) => { t += ms; } }; };
-const ORDER = { id: 'ORD-AB12CD-EF34GH', total: 31, paymentMethod: 'cod', items: [{ productId: 'p-1795982783490-716', quantity: 1, price: 28 }] };
+// subtotal 28, no discount, delivery 3 (total 31): OrderPlaced value = 28 (products after discounts, WITHOUT delivery)
+const ORDER = { id: 'ORD-AB12CD-EF34GH', subtotal: 28, discountAmount: 0, total: 31, paymentMethod: 'cod', items: [{ productId: 'p-1795982783490-716', quantity: 1, price: 28 }] };
 const PII = /0791234567|\+962|example\.com|@|شارع|عنوان|Guest|fullName|phone|email|address|street|note|token|key/i;
 
 test('ViewContent: a real product once per view; re-renders within 2 s do not repeat; another product does', () => {
@@ -61,8 +62,17 @@ test('OrderPlaced (custom, NOT Purchase): once per order id ever; retries / repl
   assert.equal(again.orderPlaced(ORDER), false, 'reload of the success page / other tab');
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0], { cmd: 'trackCustom', name: 'OrderPlaced', eventID: ORDER_EID,
-    params: { content_ids: ['p-1795982783490-716'], content_type: 'product', contents: [{ id: 'p-1795982783490-716', quantity: 1, item_price: 28 }], num_items: 1, value: 31, currency: 'JOD', payment_method: 'cod' } });
+    params: { content_ids: ['p-1795982783490-716'], content_type: 'product', contents: [{ id: 'p-1795982783490-716', quantity: 1, item_price: 28 }], num_items: 1, value: 28, currency: 'JOD', payment_method: 'cod' } });
   assert.ok(!calls.some((c) => c.name === 'Purchase'), 'the browser never sends Purchase');
+});
+
+test('OrderPlaced value: products after the volume discount, delivery NOT included (3 × 19 = 57 − 5.7 = 51.3; total with delivery 54.3)', () => {
+  const { ev, calls } = setup();
+  assert.equal(ev.orderPlaced({ id: 'ORD-VOLU01-TEST01', subtotal: 57, discountAmount: 5.7, total: 54.3, paymentMethod: 'cod', items: [{ productId: 'p-1', quantity: 3, price: 19 }] }), true);
+  assert.equal(calls[0].params.value, 51.3);
+  // a missing discount counts as none (never NaN)
+  assert.equal(ev.orderPlaced({ id: 'ORD-VOLU02-TEST01', subtotal: 19, paymentMethod: 'cod', items: [{ productId: 'p-1', quantity: 1, price: 19 }] }), true);
+  assert.equal(calls[1].params.value, 19);
 });
 
 test('OrderPlaced: CliQ and cash on delivery both reported with the payment METHOD only', () => {
@@ -74,7 +84,7 @@ test('OrderPlaced: CliQ and cash on delivery both reported with the payment METH
 
 test('OrderPlaced: nothing for an invalid / failed order (bad id, no total, no items)', () => {
   const { ev, calls } = setup();
-  for (const o of [{ ...ORDER, id: '' }, { ...ORDER, id: 'not-an-order' }, { ...ORDER, id: 'ORD-AAAA11-BBBB22', total: Number.NaN }, { ...ORDER, id: 'ORD-AAAA11-BBBB33', items: [] }]) assert.equal(ev.orderPlaced(o), false);
+  for (const o of [{ ...ORDER, id: '' }, { ...ORDER, id: 'not-an-order' }, { ...ORDER, id: 'ORD-AAAA11-BBBB22', subtotal: Number.NaN }, { ...ORDER, id: 'ORD-AAAA11-BBBB33', items: [] }]) assert.equal(ev.orderPlaced(o), false);
   assert.equal(calls.length, 0);
 });
 

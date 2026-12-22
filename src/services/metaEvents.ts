@@ -2,13 +2,14 @@
 //   ViewContent       a real catalogue product page is shown (once per product per page view; re-renders do not repeat)
 //   AddToCart         after App.addToCart() really added a quantity (> 0, after the stock limit) — never on a refused add
 //   InitiateCheckout  the checkout page is open with a non-empty cart — once per cart content (reload / re-render: no repeat)
-//   OrderPlaced       CUSTOM event: the order Worker CONFIRMED it recorded the order (status 'confirmed', incl. a replay of the
+//   OrderPlaced       CUSTOM event (value = products after discounts, WITHOUT delivery — the same basis as the server's
+//                     Purchase): the order Worker CONFIRMED it recorded the order (status 'confirmed', incl. a replay of the
 //                     same order). The order still waits for the owner's approval -> it is NOT a Purchase. Once per order id
 //                     EVER on this device (persistent), eventID = "order_" + SHA-256(order id) in hex (orderEventId below):
 //                     the order number itself never reaches Meta (audit 2026-12-15); a later server event must use the
 //                     SAME id (SHA-256 of the order id, lower-case hex) to be de-duplicated with this one.
-//   Purchase          NOT sent from the browser. A confirmed sale is known only after the owner's decision (Worker / admin),
-//                     when the customer is no longer on the site: see docs/META-PURCHASE-DESIGN.md (needs the owner's policy).
+//   Purchase          NEVER sent from the browser: the order Worker sends it through the Conversions API when the order is
+//                     DELIVERED (workers/order-worker/src/metaPurchase.js, event_id "purchase_" + SHA-256(order id)).
 // Privacy: only product ids, quantities, prices, the JOD currency, the number of items and the payment METHOD (cod / cliq)
 // are ever sent. Never a name, phone, e-mail, address, note, token or tracking key. Nothing is sent without cookie consent
 // (tracking.ts), and local / preview builds never reach Meta.
@@ -77,9 +78,10 @@ export function createMetaEvents(opts: { sink: Sink; local?: KvStore | null; ses
      * The Worker confirmed it RECORDED this order (pending the owner's approval). Once per order id, ever, on this device.
      * Not a Purchase.
      */
-    orderPlaced(order: { id: string; total: number; paymentMethod: string; items: readonly { productId: string; quantity: number; price: number }[] }): boolean {
+    orderPlaced(order: { id: string; subtotal: number; discountAmount?: number; paymentMethod: string; items: readonly { productId: string; quantity: number; price: number }[] }): boolean {
       if (!ORDER_ID_RE.test(String(order?.id))) return false;
-      const value = money(order.total);
+      // the products after every discount, without the delivery fee
+      const value = money(Number(order.subtotal) - (Number(order.discountAmount) || 0));
       const ls = cleanLines((order.items || []).map((i) => ({ id: i.productId, quantity: i.quantity, price: i.price })));
       if (value === null || !ls.length) return false;
       let sent: string[] = [];

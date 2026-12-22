@@ -48,6 +48,8 @@ export async function startMockServices(port = 0) {
     jwksFetches: 0,
     turnstileSingleUse: false,
     turnstileSeen: new Set(),
+    // MOCK Meta Conversions API (never the real graph.facebook.com): every request recorded; failures on demand
+    meta: { calls: [], failNext: 0, failAlways: false, failStatus: 500, hang: 0, drop: 0, acceptButLose: 0 },
   };
   const hung = new Set();
   const late = new Set();
@@ -127,6 +129,23 @@ export async function startMockServices(port = 0) {
         const reply = () => (failed ? send(500, { errors: [{ message: 'mock failure' }] }) : (res.writeHead(202), res.end()));
         return lateReply('email', failed, reply);
       }
+      const metaPath = req.url.match(/^\/meta\/(v\d+\.\d)\/(\d+)\/events$/);
+      if (req.method === 'POST' && metaPath) {
+        const m = state.meta;
+        const call = { version: metaPath[1], pixelId: metaPath[2], auth: req.headers.authorization || '', url: req.url, body: JSON.parse(body || '{}'), at: Date.now() };
+        if (m.drop > 0) { m.drop -= 1; m.calls.push({ ...call, outcome: 'drop' }); req.socket.destroy(); return; }
+        if (m.hang > 0) { m.hang -= 1; m.calls.push({ ...call, outcome: 'hang' }); hung.add(res); return; }
+        // Meta RECEIVED it, but the answer is lost (connection cut after processing): the sender must retry with the
+        // SAME event_id (Meta de-duplicates it)
+        if (m.acceptButLose > 0) { m.acceptButLose -= 1; m.calls.push({ ...call, outcome: 'received-answer-lost' }); req.socket.destroy(); return; }
+        if (m.failAlways || m.failNext > 0) {
+          if (m.failNext > 0) m.failNext -= 1;
+          m.calls.push({ ...call, outcome: `fail-${m.failStatus}` });
+          return send(m.failStatus, { error: { message: 'mock failure', type: 'OAuthException', code: m.failStatus === 400 ? 100 : 2, fbtrace_id: 'mockTrace' } });
+        }
+        m.calls.push({ ...call, outcome: 'ok' });
+        return send(200, { events_received: (call.body.data || []).length, messages: [], fbtrace_id: `mock-${m.calls.length}` });
+      }
       if (req.method === 'GET' && req.url === '/jwks') {
         state.jwksFetches++;
         if (state.jwksFail) return send(500, { error: 'mock key server down' });
@@ -170,6 +189,7 @@ export async function startMockServices(port = 0) {
       state.lateMs = 1_500;
       state.turnstileSingleUse = false;
       state.turnstileSeen.clear();
+      state.meta = { calls: [], failNext: 0, failAlways: false, failStatus: 500, hang: 0, drop: 0, acceptButLose: 0 };
       for (const r of hung) r.destroy();
       hung.clear();
       for (const x of late) clearTimeout(x);

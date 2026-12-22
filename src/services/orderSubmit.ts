@@ -58,6 +58,11 @@ export type SubmitOptions = {
   getWheelSpinId?: () => string | null;
   /** guest order with a wheel prize: the browser's ticket (redeemed by the Worker for the delivery phone) */
   getWheelGuestTicket?: () => string | null;
+  /**
+   * Meta «Purchase» on delivery (metaConsent.ts): { consent: 'granted', fbp?, fbc? } ONLY with the cookie consent, read at
+   * each send (a withdrawal between two sends is respected); null = nothing sent. Next to the order, never inside it.
+   */
+  getMetaMatch?: () => { consent: 'granted'; fbp?: string; fbc?: string } | null;
 };
 
 export type NotConfirmedReason = 'timeout' | 'network' | 'server' | 'malformed' | 'unverified';
@@ -375,7 +380,10 @@ export async function submitOrder(order: OrderPayload, opts: SubmitOptions, deps
     // phone and re-checks the prize (never an account's spin id, never both)
     const ticket = !needsAuth && !wheelSpinId && opts.getWheelGuestTicket ? opts.getWheelGuestTicket() : null;
     const wheelGuestTicket = typeof ticket === 'string' && /^[A-Za-z0-9_-]{43}$/.test(ticket) ? ticket : null;
-    const body = JSON.stringify({ order: frozen, ...(token ? { turnstileToken: token } : {}), ...(tkh ? { trackingKeyHash: tkh } : {}), ...(wheelSpinId ? { wheelSpinId } : {}), ...(wheelGuestTicket ? { wheelGuestTicket } : {}) });
+    let metaMatch: ReturnType<NonNullable<SubmitOptions['getMetaMatch']>> = null;
+    try { metaMatch = opts.getMetaMatch ? opts.getMetaMatch() : null; } catch { metaMatch = null; }
+    const mm = metaMatch && metaMatch.consent === 'granted' ? metaMatch : null;
+    const body = JSON.stringify({ order: frozen, ...(token ? { turnstileToken: token } : {}), ...(tkh ? { trackingKeyHash: tkh } : {}), ...(wheelSpinId ? { wheelSpinId } : {}), ...(wheelGuestTicket ? { wheelGuestTicket } : {}), ...(mm ? { metaMatch: mm } : {}) });
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     // only an order that BELONGS to an account carries that account's token. A guest payload never does: if someone
     // else signed in on this device meanwhile, resending a guest order must not link it to their account.

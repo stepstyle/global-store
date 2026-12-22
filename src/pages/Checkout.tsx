@@ -58,7 +58,8 @@ import SecondOrderStatus from '../components/wheel/SecondOrderStatus';
 import { googleMessage, saveCheckoutResume, takeCheckoutResume, type GoogleOutcome } from '../services/googleGate';
 import { readCheckoutDraft, saveCheckoutDraft, clearCheckoutDraft, type CheckoutDraft } from '../services/checkoutDraft';
 import { currentGoogleUid, finishGoogleRedirect, googlePopup, googleRedirect } from '../services/googleAuth';
-import { metaEvents } from '../services/tracking';
+import { metaEvents, hasTrackingConsent } from '../services/tracking';
+import { metaMatchForOrder } from '../services/metaConsent';
 
 // Checkout sign-in (owner, 2026-11-30): a GUEST can buy — no Google account required (the Google step before sending
 // cost ad visitors the sale). The order Worker protects guest orders on its own: Turnstile (enforce), server-side prices,
@@ -306,6 +307,8 @@ const Checkout: React.FC = () => {
       workerUrl: BACKEND_ENABLED ? String(import.meta.env.VITE_WORKER_URL || '') : '',
       ...(TURNSTILE_SITE_KEY ? { getTurnstileToken: () => turnstileTokenRef.current() } : {}),
       ...(WHEEL_ENABLED ? { getWheelSpinId: () => wheelAttachRef.current, getWheelGuestTicket: () => wheelGuestTicketRef.current } : {}),
+      // Meta «Purchase» on delivery (server): the Pixel's own cookies, ONLY with the cookie consent (re-read at each send)
+      getMetaMatch: () => metaMatchForOrder(hasTrackingConsent(), typeof document !== 'undefined' ? document.cookie : ''),
       // Firebase ID token of the signed-in customer (refreshed on request after a 401); null for guests
       getAuthToken: async (forceRefresh: boolean) => {
         const current = getFirebaseAuth()?.currentUser;
@@ -769,7 +772,8 @@ const Checkout: React.FC = () => {
       confirmedOrders().add(r.orderId);
       // Meta: the Worker RECORDED the order (pending the owner's approval) -> custom «OrderPlaced», once per order id ever
       // (a replay / verify of the same order is not counted again). NOT a Purchase (that needs the owner's decision).
-      metaEvents.orderPlaced({ id: r.orderId, total: Number((r.payload as any)?.total), paymentMethod: String((r.payload as any)?.paymentMethod || ''),
+      // value = the products after discounts, WITHOUT delivery (owner's decision 2026-12-22: same as the server Purchase)
+      metaEvents.orderPlaced({ id: r.orderId, subtotal: Number((r.payload as any)?.subtotal), discountAmount: Number((r.payload as any)?.discountAmount ?? 0), paymentMethod: String((r.payload as any)?.paymentMethod || ''),
         items: (((r.payload as any)?.items) || []).map((i: any) => ({ productId: String(i.productId), quantity: Number(i.quantity), price: Number(i.price) })) });
       // the prize travelled with this (signed-in) order: it is now reserved for it
       if (wheelAttachRef.current) { choosePrize(null); wheelAttachRef.current = null; }
