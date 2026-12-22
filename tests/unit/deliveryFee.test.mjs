@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { AMMAN_AREAS, OUTSIDE_AMMAN_FEE, FAST_SURCHARGE, baseDeliveryFee } from '../../src/services/deliveryFee.ts';
+import { AMMAN_AREAS, OUTSIDE_AMMAN_FEE, FAST_SURCHARGE, baseDeliveryFee, deliveryFeeSummary, deliveryFeeLine } from '../../src/services/deliveryFee.ts';
 import { shippingFor } from '../../workers/order-worker/src/pricing.js';
 import { AMMAN_AREA_PRICES, JO_GOV_SLUGS, VOLUME_DISCOUNT_MIN_ITEMS_EXCLUSIVE, VOLUME_DISCOUNT_RATE } from '../../workers/order-worker/src/pricing-config.js';
 
@@ -67,4 +67,12 @@ test('no price is written in the page any more; the fast-delivery text matches t
   assert.match(checkout, /totalItems > 2 \? subtotal \* 0\.1 : 0/);
   assert.equal(VOLUME_DISCOUNT_MIN_ITEMS_EXCLUSIVE, 2);
   assert.equal(VOLUME_DISCOUNT_RATE, 0.1);
+});
+
+test('the price line shown before checkout (product page, cart) = the Worker\'s own lowest / highest / outside fees', () => {
+  const amman = Object.values(AMMAN_AREA_PRICES);
+  assert.deepEqual(deliveryFeeSummary(), { ammanMin: Math.min(...amman), ammanMax: Math.max(...amman), outside: OUTSIDE_AMMAN_FEE, fast: FAST_SURCHARGE });
+  for (const gov of ['irbid', 'zarqa', 'aqaba']) assert.equal(shippingFor({ citySlug: gov, ammanAreaId: null }, 'standard').shipping, deliveryFeeSummary().outside);
+  assert.equal(deliveryFeeLine(true), 'التوصيل: عمّان 1.00–2.50 د.أ حسب المنطقة · باقي المحافظات 3.00 د.أ');
+  assert.equal(deliveryFeeLine(false), 'Delivery: Amman 1.00–2.50 JOD by area · other governorates 3.00 JOD');
 });

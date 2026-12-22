@@ -22,6 +22,7 @@ import { isPublicVerified } from '../services/verifiedReviews';
 import { StarsRow } from '../components/reviews/ReviewParts';
 import { metaEvents } from '../services/tracking';
 import { cloudinaryTransform } from '../components/LazyImage';
+import { deliveryFeeLine } from '../services/deliveryFee';
 // the reviews tab (form, list, admin moderation) is loaded only when it is opened: nothing added to the first paint
 const ProductReviews = React.lazy(() => import('../components/reviews/ProductReviews'));
 
@@ -301,7 +302,9 @@ const ProductDetails: React.FC = () => {
   const [qty, setQty] = useState<number>(1);
   const [showNotifyModal, setShowNotifyModal] = useState(false);
   const [notifyEmail, setNotifyEmail] = useState('');
-  const [activeMedia, setActiveMedia] = useState<{ type: 'image' | 'video'; url: string } | null>(null);
+  // the photo / video the visitor is looking at, with the product it belongs to (pid): a choice made on another product
+  // is never shown here (see shownMedia below)
+  const [activeMedia, setActiveMediaState] = useState<{ type: 'image' | 'video'; url: string; pid?: string } | null>(null);
 
   const [reviews, setReviews] = useState<ReviewDoc[]>([]);
   const [reviewsLoading, setReviewsLoading] = useState(false);
@@ -373,6 +376,7 @@ const ProductDetails: React.FC = () => {
     return media;
   }, [allImages, (product as any)?.videoUrl]);
 
+  const setActiveMedia = useCallback((m: { type: 'image' | 'video'; url: string } | null) => setActiveMediaState(m ? { ...m, pid: product?.id } : null), [product?.id]);
   // تحديث الميديا الفعالة لتكون صورة الخيار (إذا وجدت) أو الصورة الأولى
   useEffect(() => {
     if (selectedVariant && selectedVariant.image) {
@@ -382,7 +386,16 @@ const ProductDetails: React.FC = () => {
     if (!allMedia.length) { setActiveMedia(null); return; }
     const firstImage = allMedia.find((m) => m.type === 'image');
     setActiveMedia(firstImage || allMedia[0]);
-  }, [product?.id, allMedia, selectedVariant]);
+  }, [product?.id, allMedia, selectedVariant]); // eslint-disable-line react-hooks/exhaustive-deps
+  // SPEED (LCP): the photo shown before anything is chosen — the first option's photo, else the first photo: the SAME rule
+  // as the effect above, but computed in the SAME render as the product, so the main photo no longer waits for the
+  // effects (option, then photo) to run first. scripts/product-early.mjs preloads exactly this photo.
+  const defaultMedia = useMemo<{ type: 'image' | 'video'; url: string } | null>(() => {
+    const v0 = product?.variants?.[0] as any;
+    if (v0 && typeof v0.image === 'string' && v0.image) return { type: 'image', url: v0.image };
+    return allMedia.find((m) => m.type === 'image') || allMedia[0] || null;
+  }, [product?.variants, allMedia]);
+  const shownMedia = activeMedia && activeMedia.pid === product?.id ? activeMedia : defaultMedia;
 
   // 🚀 إعدادات عرض الصورة
   const imgFit = product?.imageFit === 'cover' ? 'object-cover' : 'object-contain';
@@ -525,7 +538,7 @@ const ProductDetails: React.FC = () => {
                 <div className="order-2 ltr:lg:order-1 rtl:lg:order-2 w-full lg:w-20">
                   <div className="flex lg:flex-col gap-3 overflow-x-auto lg:overflow-y-auto lg:max-h-[500px] scrollbar-hide pb-2">
                     {allMedia.map((media, idx) => (
-                      <button key={idx} onClick={() => setActiveMedia(media)} className={`shrink-0 w-16 h-16 lg:w-20 lg:h-20 rounded-2xl overflow-hidden border-2 transition-all ${activeMedia?.url === media.url ? 'border-slate-900 shadow-md scale-95' : 'border-slate-100 hover:border-slate-300'}`}>
+                      <button key={idx} onClick={() => setActiveMedia(media)} className={`shrink-0 w-16 h-16 lg:w-20 lg:h-20 rounded-2xl overflow-hidden border-2 transition-all ${shownMedia?.url === media.url ? 'border-slate-900 shadow-md scale-95' : 'border-slate-100 hover:border-slate-300'}`}>
                         {media.type === 'video' ? (
                           <div className="w-full h-full bg-slate-900 flex items-center justify-center relative">
                             {heroPoster && <img loading="lazy" decoding="async" src={heroPoster} alt="v-thumb" className="w-full h-full object-cover opacity-50" />}
@@ -546,12 +559,12 @@ const ProductDetails: React.FC = () => {
               
               <div className="relative w-full order-1 ltr:lg:order-2 rtl:lg:order-1">
                 <div className={`relative group rounded-3xl overflow-hidden bg-slate-100 aspect-square flex items-center justify-center border border-slate-100 shadow-inner ${product?.imageFit === 'contain' ? 'p-6' : ''}`}>
-                  {activeMedia?.type === 'video' ? (
-                    <NativeVideoPlayer src={activeMedia.url} poster={heroPoster} />
-                  ) : activeMedia?.url ? (
+                  {shownMedia?.type === 'video' ? (
+                    <NativeVideoPlayer src={shownMedia.url} poster={heroPoster} />
+                  ) : shownMedia?.url ? (
                     // 🚀 تطبيق الإعدادات الخاصة بالعرض
                     <div className="w-full h-full relative overflow-hidden" style={imgStyle}>
-                      <StableProductImage src={activeMedia.url} alt={productTitle} className={`${imgFit} bg-transparent p-0 w-full h-full`} />
+                      <StableProductImage src={shownMedia.url} alt={productTitle} className={`${imgFit} bg-transparent p-0 w-full h-full`} />
                     </div>
                   ) : (
                     <div className="w-full h-full flex items-center justify-center bg-slate-50 text-slate-400 font-semibold">{isAR ? 'لا توجد صورة' : 'No media available'}</div>
@@ -676,7 +689,7 @@ const ProductDetails: React.FC = () => {
                 </a>
               </div>
               <div className="mt-8 grid grid-cols-1 sm:grid-cols-3 gap-3 border-t border-paper-300 pt-6">
-                <div className="flex items-center gap-3 p-3 bg-paper-100 rounded-xl text-sm font-semibold text-ink-700"><Truck size={20} className="text-gold-600" /> {language === 'ar' ? 'توصيل لكل المحافظات' : 'Delivery across Jordan'}</div>
+                <div className="flex items-start gap-3 p-3 bg-paper-100 rounded-xl text-sm font-semibold text-ink-700" data-testid="pd-delivery-fee"><Truck size={20} className="text-gold-600 shrink-0" /> <span>{language === 'ar' ? 'توصيل لكل المحافظات' : 'Delivery across Jordan'}<span className="block mt-0.5 text-[12px] font-medium text-ink-500">{deliveryFeeLine(language === 'ar')}</span></span></div>
                 <div className="flex items-center gap-3 p-3 bg-paper-100 rounded-xl text-sm font-semibold text-ink-700"><Shield size={20} className="text-gold-600" /> {language === 'ar' ? 'الدفع عند الاستلام أو CliQ' : 'Cash on delivery or CliQ'}</div>
                 <div className="flex items-center gap-3 p-3 bg-paper-100 rounded-xl text-sm font-semibold text-ink-700"><RefreshCw size={20} className="text-gold-600" /> {language === 'ar' ? 'استبدال العطل المصنعي خلال 24 ساعة' : 'Factory defects: 24h exchange'}</div>
               </div>

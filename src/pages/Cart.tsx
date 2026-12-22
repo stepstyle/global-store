@@ -9,6 +9,7 @@ import { Product } from '../types';
 import { ORDER_LIMITS } from '../services/orderLimits';
 import { liveCartLine } from '../services/priceDisplay';
 import { cartSuggestions } from '../services/recommendations';
+import { deliveryFeeLine } from '../services/deliveryFee';
 import SuggestionRail from '../components/SuggestionRail';
 
 const { useNavigate } = ReactRouterDOM as any;
@@ -310,6 +311,8 @@ const Cart: React.FC = () => {
                   <span className="font-extrabold text-lg">{L('الإجمالي', 'Total')}</span>
                   <span className="font-black text-2xl" dir="ltr">{formatMoney(total)}</span>
                 </div>
+                {/* the delivery price BEFORE checkout (the Worker's own table, src/services/deliveryFee.ts): added at the next step by area */}
+                <p className="text-[12px] text-slate-500 leading-relaxed" data-testid="cart-delivery-fee">{L('غير شامل التوصيل. ', 'Delivery not included. ')}{deliveryFeeLine(language === 'ar')}</p>
 
                 <div className="mt-5 rounded-xl bg-slate-50 border border-slate-100 p-3.5 text-xs text-slate-500 flex items-start gap-2.5 leading-relaxed">
                   <ShieldCheck size={18} className="text-green-500 shrink-0 mt-0.5" />

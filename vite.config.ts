@@ -4,7 +4,7 @@ import path from 'path';
 import { resolveDeployEnv, stripTracking, SANDBOX_ENV_PREFIX } from './scripts/deploy-env.mjs';
 import { firebaseEnvGuard, STAGING_ENV_DIR } from './tools/firebase-env-guard.ts';
 import { wheelEarlyScript } from './scripts/wheel-early.mjs';
-import { productEarlyScript, catalogueEarlyScript, publicFirebaseIds, fontPreloadsNotOnProduct } from './scripts/product-early.mjs';
+import { productEarlyScript, catalogueEarlyScript, publicFirebaseIds, fontPreloadsNotOnProduct, productChunkPreloads } from './scripts/product-early.mjs';
 import { readFileSync } from 'fs';
 
 export default defineConfig(({ mode }) => {
@@ -52,6 +52,19 @@ export default defineConfig(({ mode }) => {
     transformIndexHtml: { order: 'post', handler: (html) => fontPreloadsNotOnProduct(html) },
   });
 
+  // a product link: the product page's code chunks asked for from the page's first lines too (production builds only)
+  const productChunksHtml = (): Plugin => ({
+    name: 'product-chunks-preload',
+    transformIndexHtml: {
+      order: 'post',
+      handler: (html, ctx) => {
+        const script = isLive ? productChunkPreloads(ctx.bundle) : '';
+        return script ? html.replace('</head>', `    ${script}
+  </head>`) : html;
+      },
+    },
+  });
+
   return {
     base: '/', // ✅ مهم
     ...(envDir ? { envDir } : {}),
@@ -66,6 +79,7 @@ export default defineConfig(({ mode }) => {
       productEarlyHtml(),
       wheelEarlyHtml(),
       fontPreloadHtml(),
+      productChunksHtml(),
     ],
     define: { __DEPLOY_ENV__: JSON.stringify(deployEnv), __WHEEL_MODE__: JSON.stringify(wheelMode) },
     // sandbox: no VITE_* value is exposed to the client bundle (local-test values are validated by firebaseEnvGuard)

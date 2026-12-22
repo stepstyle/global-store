@@ -154,3 +154,80 @@ test('handover: same product + same project -> no second request; otherwise / fa
   E.startEarlyProduct({ kind: 'emulator', projectId: 'antastore1-82b50', host: '127.0.0.1', port: 8080 }, '#/product/p-1', { fetch: f.fetch, win: { __productEarly: { id: 'p-1', projectId: 'antastore1-82b50', r: Promise.resolve(docJson) } } });
   assert.equal((await E.earlyProduct('p-1')).name, 'app');
 });
+
+// ---- SPEED: the main photo preloaded from the early document (must be EXACTLY the address ProductDetails shows)
+const E2 = await import('../../scripts/product-early.mjs');
+const { earlyMainPhoto } = E2;
+const CL = 'https://res.cloudinary.com/demo/image/upload';
+const sv = (s) => ({ stringValue: s });
+const arr = (...v) => ({ arrayValue: { values: v } });
+// the page's rule (LazyImage.tsx cloudinaryTransform(src, w, undefined, 'limit')), written out
+const pageUrl = (u, w, webp) => u.replace('/upload/', `/upload/${webp ? 'f_webp' : 'f_jpg'},q_auto:good,dpr_auto,w_${w},c_limit/`);
+
+test('earlyMainPhoto: the first option\'s photo, else the first non-video photo; same addresses / srcset / sizes as the page', () => {
+  const img1 = `${CL}/v1/a1.webp`; const img2 = `${CL}/v1/a2.webp`; const vimg = `${CL}/v1/var.webp`;
+  let p = earlyMainPhoto({ fields: { images: arr(sv(img1), sv(img2)), variants: arr({ mapValue: { fields: { id: sv('v1'), image: sv(vimg) } } }) } }, true);
+  assert.equal(p.href, pageUrl(vimg, 960, true));
+  assert.equal(p.srcset, [480, 720, 960, 1200].map((w) => `${pageUrl(vimg, w, true)} ${w}w`).join(', '));
+  assert.equal(p.sizes, '(min-width: 1024px) 560px, 92vw');
+  p = earlyMainPhoto({ fields: { images: arr(sv(`${CL}/v1/clip.mp4`), sv(` ${img1} `)), variants: arr({ mapValue: { fields: { id: sv('v1') } } }) } }, false);
+  assert.equal(p.href, pageUrl(img1, 960, false), 'video skipped, trimmed like normalizeImages, JPG without WebP');
+  assert.equal(earlyMainPhoto({ fields: { image: sv(img2) } }, true).href, pageUrl(img2, 960, true), 'the single «image» field');
+});
+
+test('earlyMainPhoto: nothing preloaded when the page would not use a resized Cloudinary copy', () => {
+  for (const fields of [
+    {}, { images: arr() }, { images: arr(sv('https://example.com/a.jpg')) }, { images: arr(sv(`${CL}/w_300,c_fill/v1/a.webp`)) },
+    { images: arr(sv(`${CL}/f_auto/v1/a.webp`)) }, { images: arr(sv(`${CL}/v1/clip.mp4`)) }, { images: { arrayValue: {} } }, { images: sv('x') },
+  ]) assert.equal(earlyMainPhoto({ fields }, true), null, JSON.stringify(fields));
+  assert.equal(earlyMainPhoto(null, true), null);
+  assert.equal(earlyMainPhoto({}, true), null);
+});
+
+test('index.html script: the photo preload is added once the document arrives; a failed / odd document adds nothing', async () => {
+  const ids = { apiKey: 'AIzaSyTESTkey_0123456789abcdef', projectId: 'antastore1-82b50' };
+  const body = productEarlyScript({ deployEnv: 'production', ids }).replace(/^<script>/, '').replace(/<\/script>$/, '');
+  const run = async (status, json, webp = true) => {
+    const links = [];
+    const el = () => { const a = {}; return { setAttribute: (k, v) => { a[k] = v; }, attrs: a }; };
+    const document = { head: { appendChild: (l) => links.push(l) }, createElement: (t) => (t === 'canvas' ? { getContext: () => ({}), toDataURL: () => (webp ? 'data:image/webp;base64,x' : 'data:image/png;base64,x') } : el()) };
+    const win = {};
+    new Function('window', 'location', 'fetch', 'document', body)(win, { hash: '#/product/p-1' }, () => Promise.resolve({ status, json: async () => json }), document);
+    const handed = await win.__productEarly.r;
+    return { links, handed };
+  };
+  const json = { name: docName('p-1'), fields: { images: arr(sv(`${CL}/v1/a1.webp`)) } };
+  let r = await run(200, json);
+  assert.equal(r.handed, json, 'the app still gets the same document');
+  assert.equal(r.links.length, 1);
+  const l = r.links[0];
+  assert.equal(l.rel, 'preload'); assert.equal(l.as, 'image');
+  assert.equal(l.href, pageUrl(`${CL}/v1/a1.webp`, 960, true));
+  assert.equal(l.attrs.imagesizes, '(min-width: 1024px) 560px, 92vw');
+  assert.equal(l.attrs.fetchpriority, 'high');
+  assert.ok(l.attrs.imagesrcset.includes('w_480,c_limit') && l.attrs.imagesrcset.includes('1200w'));
+  r = await run(200, json, false);
+  assert.equal(r.links[0].href, pageUrl(`${CL}/v1/a1.webp`, 960, false), 'no WebP -> JPG, like the page');
+  r = await run(404, null); assert.equal(r.links.length, 0); assert.equal(r.handed, null);
+  r = await run(200, { name: docName('p-1'), fields: { images: arr(sv('https://example.com/x.jpg')) } }); assert.equal(r.links.length, 0);
+});
+
+test('productChunkPreloads: the product page chunk + the chunks it imports (not the entry), only on a product link', () => {
+  const { productChunkPreloads } = E2;
+  const bundle = {
+    'assets/index-A.js': { type: 'chunk', fileName: 'assets/index-A.js', isEntry: true, imports: [] },
+    'assets/ProductDetails-B.js': { type: 'chunk', fileName: 'assets/ProductDetails-B.js', facadeModuleId: 'C:/x/src/pages/ProductDetails.tsx', imports: ['assets/index-A.js', 'assets/Button-C.js'] },
+    'assets/Button-C.js': { type: 'chunk', fileName: 'assets/Button-C.js', imports: ['assets/index-A.js', 'assets/ProductDetails-B.js'] },
+    'assets/index-A.css': { type: 'asset', fileName: 'assets/index-A.css' },
+  };
+  const html = productChunkPreloads(bundle);
+  const body = html.replace(/^<script>/, '').replace(/<\/script>$/, '');
+  for (const [hash, want] of [['#/product/p-1', ['/assets/ProductDetails-B.js', '/assets/Button-C.js']], ['#/shop', []], ['', []]]) {
+    const links = [];
+    new Function('location', 'document', body)({ hash }, { head: { appendChild: (l) => links.push(l) }, createElement: () => ({}) });
+    assert.deepEqual(links.map((l) => [l.rel, l.href]), want.map((u) => ['modulepreload', u]), hash);
+  }
+  assert.equal(productChunkPreloads(null), '');
+  assert.equal(productChunkPreloads({ a: { type: 'chunk', fileName: 'assets/x.js' } }), '', 'no product page chunk -> nothing');
+  assert.equal(productChunkPreloads({ a: { type: 'chunk', fileName: 'assets/x"<y.js', facadeModuleId: '/src/pages/ProductDetails.tsx' } }), '', 'odd file name -> nothing');
+});

@@ -368,6 +368,7 @@ const Checkout: React.FC = () => {
   const refreshWheel = useCallback(async (isStale: () => boolean = () => false) => {
     if (!WHEEL_ENABLED || !BACKEND_ENABLED) return;
     const url = String(import.meta.env.VITE_WORKER_URL || '');
+    const uid0 = getFirebaseAuth()?.currentUser?.uid || null;
     const t = await getFirebaseAuth()?.currentUser?.getIdToken().catch(() => null);
     if (!t) {
       const g = await fetchGuestResult(url, workerDeps);
@@ -377,13 +378,18 @@ const Checkout: React.FC = () => {
       return;
     }
     const c = await claimGuestResult(t, url, workerDeps);
-    if (isStale()) return;
+    // WU08: the claim is the server's ONE-TIME decision (this browser's ticket is gone after it), so its notice / prize is
+    // applied for the account it was made for even when this refresh was overtaken by a newer one (Firebase Auth signs in
+    // first, the account profile arrives a moment later and re-runs this effect: the newer run finds no ticket any more).
+    // Only a DIFFERENT account (signed out / switched meanwhile) drops it. Prize odds, budget, prizes and rules: unchanged.
+    if ((getFirebaseAuth()?.currentUser?.uid || null) !== uid0) return;
     if (c.kind === 'claimed' && c.result?.status === 'issued') { choosePrize({ spinId: c.spinId, label: c.result.label }); setWheelPick(c.spinId); }
     if (c.kind === 'account_has_spin') setWheelNotice(tr('لحسابك نتيجة دولاب سابقة، فبقيت هي المعتمدة ولم تُضف نتيجة اللفة التي قمت بها قبل تسجيل الدخول.', 'Your account already has a wheel result: it stays, and the spin made before signing in is not added.'));
     else if (c.kind === 'expired') setWheelNotice(tr('انتهت صلاحية جائزة الدولاب (60 دقيقة من لحظة اللفة) قبل تسجيل الدخول وتأكيد الطلب، فلم تعد صالحة للاستعمال. تُحسب لفّتك الترحيبية لهذا الحساب.', 'The wheel prize window (60 minutes from the spin) ended before you signed in and confirmed, so it can no longer be used. It counts as this account\'s welcome spin.'));
     else if (c.kind === 'not_second_order') setWheelNotice(tr('ربحت خصم «الطلب الثاني»، لكن حسابك تجاوز طلبه الثاني، فلا يمكن استخدامه. تُحسب لفّتك الترحيبية لهذا الحساب.', 'You won the "second order" discount, but your account is already past its second order, so it cannot be used. It counts as this account\'s welcome spin.'));
     else if (c.kind === 'claimed_by_other') setWheelNotice(tr('نتيجة الدولاب في هذا المتصفح مرتبطة بحساب آخر، فلا تُطبَّق على هذا الحساب.', 'The wheel result in this browser belongs to another account, so it does not apply here.'));
     else if (c.kind === 'unavailable') setWheelNotice(tr('تعذّر ربط جائزة الدولاب بحسابك الآن، فلن تُطبَّق على هذا الطلب. يمكنك إكمال الطلب بدونها أو إعادة المحاولة لاحقًا؛ تبقى محفوظة في هذا المتصفح.', 'The wheel prize could not be linked to your account right now, so it is not applied to this order. You can order without it or try later; it stays saved in this browser.'));
+    if (isStale()) return;
     const r = await fetchWheelState(t, url, workerDeps);
     if (isStale()) return;
     setGuestPrize(null);

@@ -21,6 +21,8 @@
 #   TELEGRAM_BOT_TOKEN      the store's Telegram bot token
 #   SENDGRID_API_KEY        the store's SendGrid key
 #   WORKER_AUTH_TOKEN       new random value (owner tools /test, /notify-order)
+#   META_CAPI_TOKEN         ONLY when Meta Purchase on delivery is switched on (META_CAPI_MODE test/live, below): the
+#                           Conversions API access token of the store's dataset. Never in any file, chat or log.
 
 name = "REPLACE_WITH_PRODUCTION_WORKER_NAME"
 account_id = "REPLACE_WITH_PRODUCTION_CLOUDFLARE_ACCOUNT_ID"
@@ -75,3 +77,10 @@ APPROVAL_MODE = "off"
 # the stock effect of statuses written directly by it. Normal operation: "false" (no extra Firestore reads).
 SYNC_DIRECT_STATUS = "false"
 CURRENCY = "JOD"
+# Meta «Purchase» on DELIVERY via the Conversions API (src/metaPurchase.js, docs/META-PURCHASE-DESIGN.md). OFF until the
+# owner decides: "off" = nothing is ever sent to Meta (deliveries are still recorded for the net-sales summary).
+# To switch on later (owner approval): META_PIXEL_ID = the numeric dataset / Pixel id, the META_CAPI_TOKEN secret, then
+# "test" with META_TEST_EVENT_CODE = "TESTxxxxx" (Events Manager > Test events) first, and only then "live".
+META_CAPI_MODE = "off"
+# META_PIXEL_ID = "REPLACE_WITH_META_PIXEL_ID"
+# META_TEST_EVENT_CODE = "REPLACE_WITH_TEST_CODE"

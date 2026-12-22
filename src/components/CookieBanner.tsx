@@ -157,7 +157,7 @@ const CookieBanner: React.FC = () => {
         <p className="flex-1 min-w-0 text-[12.5px] leading-snug text-slate-200">
           {language === 'ar'
             ? 'نستخدم ملفات الارتباط للإحصاءات والإعلانات فقط إذا وافقت. يمكنك الرفض والتسوق والطلب كالمعتاد.'
-            : 'We use cookies for statistics and ads only if you agree. You can decline and still shop and order as usual.'}{' '}
+            : 'Cookies for statistics and ads only with your consent. You can decline and still order.'}{' '}
           {reopened && (
             <span className="font-bold text-white" data-testid="cookie-current">
               {language === 'ar'

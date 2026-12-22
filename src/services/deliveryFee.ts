@@ -40,3 +40,22 @@ export function baseDeliveryFee(citySlug: string | null | undefined, ammanAreaId
   if (citySlug === 'amman') return ammanAreaId && typeof PRICES[ammanAreaId] === 'number' ? PRICES[ammanAreaId] : null;
   return OUTSIDE_AMMAN_FEE;
 }
+
+/**
+ * The delivery prices shown BEFORE checkout (product page, cart) — from the same Worker table, nothing written here:
+ * Amman from the cheapest to the dearest area, the other governorates, and the Amman-only fast surcharge.
+ */
+export function deliveryFeeSummary(): { ammanMin: number; ammanMax: number; outside: number; fast: number } {
+  const amman = AMMAN_AREAS.map((a) => a.price);
+  return { ammanMin: Math.min(...amman), ammanMax: Math.max(...amman), outside: OUTSIDE_AMMAN_FEE, fast: FAST_SURCHARGE };
+}
+
+/** one short line, e.g. «التوصيل: عمّان 1.00–2.50 د.أ حسب المنطقة · باقي المحافظات 3.00 د.أ» */
+export function deliveryFeeLine(isAR: boolean): string {
+  const s = deliveryFeeSummary();
+  const m = (n: number) => n.toFixed(2);
+  const amman = s.ammanMin === s.ammanMax ? m(s.ammanMin) : `${m(s.ammanMin)}–${m(s.ammanMax)}`;
+  return isAR
+    ? `التوصيل: عمّان ${amman} د.أ حسب المنطقة · باقي المحافظات ${m(s.outside)} د.أ`
+    : `Delivery: Amman ${amman} JOD by area · other governorates ${m(s.outside)} JOD`;
+}

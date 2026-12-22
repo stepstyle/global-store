@@ -21,16 +21,52 @@ export function publicFirebaseIds(firebaseSource) {
   return /^[A-Za-z0-9_-]{10,100}$/.test(apiKey) && /^[a-z0-9-]{1,64}$/.test(projectId) ? { apiKey, projectId } : null;
 }
 
+// SPEED (LCP): the product's MAIN PHOTO, preloaded as soon as the early document above arrives — before the app's script
+// has even run. It must be EXACTLY the address the page then shows (src/pages/ProductDetails.tsx: the first option's
+// photo, else the first non-video photo; StableProductImage: Cloudinary c_limit copies 480/720/960/1200 w, WebP when the
+// browser can encode it (LazyImage.tsx detectWebPSupport), sizes «(min-width: 1024px) 560px, 92vw»), otherwise the
+// browser would download a second, unused copy. Anything else (not Cloudinary, already transformed, a video, odd data)
+// -> nothing is preloaded and the page loads its photo as before. ES5 on purpose: its source is inlined in index.html.
+// Unit-tested against the page's own rule: tests/unit/productEarly.test.mjs.
+export function earlyMainPhoto(json, webp) {
+  var f = json && json.fields;
+  if (!f || typeof f !== 'object') return null;
+  var str = function (v) { return v && typeof v.stringValue === 'string' ? v.stringValue : ''; };
+  var isVideo = function (u) { var x = u.toLowerCase(); return x.indexOf('/video/upload/') >= 0 || x.indexOf('.mp4') >= 0 || x.indexOf('.mov') >= 0 || x.indexOf('.webm') >= 0 || x.indexOf('.m3u8') >= 0; };
+  var url = '';
+  var vs = f.variants && f.variants.arrayValue && f.variants.arrayValue.values;
+  var v0 = vs && vs[0] && vs[0].mapValue && vs[0].mapValue.fields;
+  if (v0) url = str(v0.image);
+  if (!url) {
+    var list = (f.images && f.images.arrayValue && f.images.arrayValue.values) || [];
+    var all = [];
+    for (var i = 0; i < list.length; i++) all.push(str(list[i]).trim());
+    all.push(str(f.image).trim());
+    for (var j = 0; j < all.length; j++) if (all[j] && !isVideo(all[j])) { url = all[j]; break; }
+  }
+  if (!url || url.indexOf('res.cloudinary.com') < 0 || url.indexOf('/upload/') < 0) return null;
+  var parts = url.split('/upload/');
+  var base = parts[0]; var rest = parts[1];
+  if (!base || !rest) return null;
+  var first = rest.split('/')[0] || '';
+  if (first.indexOf(',') >= 0 || /^(c_|w_|h_|q_|f_|dpr_|ar_|g_|b_|e_)/.test(first.trim())) return null;
+  var at = function (w) { return base + '/upload/' + (webp ? 'f_webp' : 'f_jpg') + ',q_auto:good,dpr_auto,w_' + w + ',c_limit/' + rest; };
+  return { href: at(960), srcset: [480, 720, 960, 1200].map(function (w) { return at(w) + ' ' + w + 'w'; }).join(', '), sizes: '(min-width: 1024px) 560px, 92vw' };
+}
+
 export function productEarlyScript({ deployEnv, ids }) {
   if (deployEnv !== 'production' || !ids) return '';
   const { apiKey, projectId } = ids;
   if (!/^[A-Za-z0-9_-]{10,100}$/.test(apiKey) || !/^[a-z0-9-]{1,64}$/.test(projectId)) return '';
   const base = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/products/`;
+  // the photo preload: the same function as earlyMainPhoto (its own source), WebP checked the same way as LazyImage.tsx
+  const PRELOAD = `var p=(${earlyMainPhoto.toString()})(j,(function(){try{var c=document.createElement('canvas');return !!c.getContext&&c.toDataURL('image/webp').indexOf('data:image/webp')===0}catch(e){return false}})());`
+    + `if(p){var l=document.createElement('link');l.rel='preload';l.as='image';l.href=p.href;l.setAttribute('imagesrcset',p.srcset);l.setAttribute('imagesizes',p.sizes);l.setAttribute('fetchpriority','high');document.head.appendChild(l)}`;
   return '<script>try{(function(){'
     + `var m=/^#\\/product\\/([^/?#]+)(?:[/?].*)?$/.exec(location.hash||'');if(!m)return;var id;try{id=decodeURIComponent(m[1])}catch(e){return}`
     + `if(!/^${ID_SRC}$/.test(id))return;`
     + `window.__productEarly={id:id,projectId:${JSON.stringify(projectId)},r:fetch(${JSON.stringify(base)}+id+${JSON.stringify(`?key=${apiKey}`)},{credentials:'omit',cache:'no-store'})`
-    + `.then(function(r){return r.status===200?r.json():null}).catch(function(){return null})}`
+    + `.then(function(r){return r.status===200?r.json():null}).then(function(j){try{${PRELOAD}}catch(e){}return j}).catch(function(){return null})}`
     + '})()}catch(e){}</script>';
 }
 
@@ -65,5 +101,29 @@ export function catalogueEarlyScript({ deployEnv, ids }) {
     + `if(/^#\\/product\\//.test(location.hash||''))return;`
     + `window.__catalogueEarly={projectId:${JSON.stringify(projectId)},r:fetch(${JSON.stringify(url)},{credentials:'omit',cache:'no-store'})`
     + `.then(function(r){return r.status===200?r.json():null}).catch(function(){return null})}`
+    + '})()}catch(e){}</script>';
+}
+
+// SPEED: the PRODUCT PAGE's code (src/App.tsx loads it lazily) — on a product link its chunk and the chunks it imports
+// are asked for from the page's first lines (modulepreload), instead of only after the main script has run (measured: a
+// chain of requests starting ~1 s after the main script arrived). Same files the app loads anyway; other pages: nothing.
+// `bundle` = Vite's output bundle (transformIndexHtml, build only); the entry chunk itself is never listed again.
+export function productChunkPreloads(bundle, pageRe = /src[\\/]pages[\\/]ProductDetails\.tsx$/) {
+  if (!bundle) return '';
+  const chunks = Object.values(bundle).filter((c) => c && c.type === 'chunk');
+  const page = chunks.find((c) => c.facadeModuleId && pageRe.test(c.facadeModuleId));
+  if (!page) return '';
+  const byName = new Map(chunks.map((c) => [c.fileName, c]));
+  const files = []; const seen = new Set();
+  const walk = (c) => {
+    if (!c || seen.has(c.fileName) || c.isEntry) return;
+    seen.add(c.fileName); files.push(c.fileName);
+    for (const i of c.imports || []) walk(byName.get(i));
+  };
+  walk(page);
+  if (!files.length || files.some((u) => !/^assets\/[\w.-]+\.js$/.test(u))) return '';
+  return '<script>try{(function(){'
+    + `if(!/^#\\/product\\//.test(location.hash||''))return;`
+    + `${JSON.stringify(files.map((u) => '/' + u))}.forEach(function(u){var l=document.createElement('link');l.rel='modulepreload';l.href=u;document.head.appendChild(l)})`
     + '})()}catch(e){}</script>';
 }
