@@ -214,6 +214,15 @@ const AdminDashboard: React.FC = () => {
     }
   }, [user, navigate, showToast]);
 
+  // the admin opened the dashboard: the FULL catalogue (what the admin edits must never be the visitors' aggregate),
+  // and the public aggregate rebuilt from it when it differs (services/catalogueAggregate.ts) — once per opening
+  const freshOnOpen = useRef(false);
+  useEffect(() => {
+    if (freshOnOpen.current || !user || user.email?.toLowerCase() !== MY_ADMIN_EMAIL) return;
+    freshOnOpen.current = true;
+    refreshProducts?.({ fresh: true })?.catch?.(() => {});
+  }, [user, refreshProducts]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const [activeTab, setActiveTab] = useState<'overview' | 'products' | 'orders' | 'settings' | 'wheel' | 'reviews' | 'assistant'>('overview');
   
   const [isDragging, setIsDragging] = useState(false);
@@ -398,7 +407,7 @@ const AdminDashboard: React.FC = () => {
           inventoryStatesRef.current = states;
           if (before) {
             const moved = [...states].some(([id, st]) => (st === 'deducted' || st === 'restocked') && before.get(id) !== st);
-            if (moved) refreshProducts?.().catch?.(() => {});
+            if (moved) refreshProducts?.({ fresh: true }).catch?.(() => {});
           }
         },
         (error: any) => {
@@ -523,7 +532,7 @@ const AdminDashboard: React.FC = () => {
           return;
         }
         // the stock just moved: reload the product list so the dashboard shows it
-        if (r.inventory === 'deducted' || r.inventory === 'restocked') refreshProducts?.().catch?.(() => {});
+        if (r.inventory === 'deducted' || r.inventory === 'restocked') refreshProducts?.({ fresh: true }).catch?.(() => {});
         newInventory = r.inventory;
       } else {
         await db.orders.updateStatus(id, newStatus);

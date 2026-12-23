@@ -18,7 +18,7 @@ import AdminGuard from './components/AdminGuard';
 import { Product, CartItem, ToastMessage, ToastType, Language, User } from './types';
 import { trackPageView, trackEvent } from './services/analytics';
 import { TRANSLATIONS } from './constants';
-import { db as storageDb } from './services/storage';
+import { db as storageDb, publishPublicCatalogue } from './services/storage';
 import { readStoredCart, browserStorage } from './services/cartStorage';
 import { auth, isFirebaseInitialized } from './services/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -31,8 +31,9 @@ import { metaEvents, trackRoute } from './services/tracking';
 // an arrival from an ad (fbclid / utm…) is remembered for this tab BEFORE the router changes the address
 if (typeof window !== 'undefined') rememberAdVisit();
 // the catalogue read starts NOW, while React still prepares the first screen, instead of after the first render
-// (the same read as always: storageDb.products.getAll, live prices and stock, no cache). The app's first
-// refreshProducts() takes this answer; every later refresh (admin saves…) reads again.
+// (storageDb.products.getAll: the public catalogue aggregate + the products changed since it was built — live prices
+// and stock, see services/catalogueAggregate.ts). The app's first refreshProducts() takes this answer; the dashboard's
+// refreshes ({ fresh: true }) read the full catalogue and rebuild the aggregate.
 let firstCatalogue: Promise<Product[]> | null = null;
 if (typeof window !== 'undefined') { firstCatalogue = storageDb.products.getAll(); firstCatalogue.catch(() => {}); }
 const Account = React.lazy(() => import('./pages/Account'));
@@ -88,7 +89,8 @@ const ScrollToTop: React.FC = () => {
 // =========================================================
 interface CartContextType {
   products: Product[];
-  refreshProducts: () => Promise<void>;
+  /** fresh: DASHBOARD ONLY — the full catalogue (never the aggregate), then the public aggregate rebuilt from it */
+  refreshProducts: (opts?: { fresh?: boolean }) => Promise<void>;
   addProducts: (newProducts: Product[]) => Promise<void>;
   /** CSV import: creates only NEW ids; existing products are never changed (csvImport.ts) */
   importNewProducts: (newProducts: Product[]) => Promise<{ added: string[]; existing: string[] }>;
@@ -203,13 +205,16 @@ const App: React.FC = () => {
   );
 
   // --- Core Actions (Enterprise Cart Logic) ---
-  const refreshProducts = useCallback(async () => {
+  const refreshProducts = useCallback(async (opts?: { fresh?: boolean }) => {
     try {
-      const early = firstCatalogue;
-      firstCatalogue = null;
-      const data = await (early ?? storageDb.products.getAll());
+      const fresh = opts?.fresh === true;
+      const early = fresh ? null : firstCatalogue;
+      if (!fresh) firstCatalogue = null;
+      const data = await (early ?? (fresh ? storageDb.products.getAllFresh() : storageDb.products.getAll()));
       setProducts(data || []);
       setCatalogError(false);
+      // the admin just changed products / stock (or opened the dashboard): visitors' aggregate rebuilt from this list
+      if (fresh && data && data.length) void publishPublicCatalogue(data);
     } catch (e) {
       console.error(e);
       // never replaced by demo products: the visitor is told the catalogue could not be loaded
@@ -220,7 +225,7 @@ const App: React.FC = () => {
   const addProducts = useCallback(async (newProducts: Product[]) => {
     try {
       await storageDb.products.add(newProducts);
-      await refreshProducts();
+      await refreshProducts({ fresh: true });
     } catch (e) {
       console.error('Error adding product:', e);
       throw e;
@@ -230,7 +235,7 @@ const App: React.FC = () => {
   const importNewProducts = useCallback(async (newProducts: Product[]) => {
     try {
       const r = await storageDb.products.addNewOnly(newProducts);
-      await refreshProducts();
+      await refreshProducts({ fresh: true });
       return r;
     } catch (e) {
       console.error('Error importing products:', e);
@@ -241,7 +246,7 @@ const App: React.FC = () => {
   const deleteProduct = useCallback(async (id: string) => {
     try {
       await storageDb.products.delete(id);
-      await refreshProducts();
+      await refreshProducts({ fresh: true });
     } catch (e) {
       console.error('Error deleting product:', e);
       throw e;
@@ -251,7 +256,7 @@ const App: React.FC = () => {
   const updateProduct = useCallback(async (p: Product, baseline?: Product | null) => {
     try {
       await storageDb.products.update(p, baseline);
-      await refreshProducts();
+      await refreshProducts({ fresh: true });
     } catch (e) {
       console.error('Error updating product:', e);
       throw e;

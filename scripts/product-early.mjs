@@ -96,7 +96,9 @@ export function catalogueEarlyScript({ deployEnv, ids }) {
   if (deployEnv !== 'production' || !ids) return '';
   const { apiKey, projectId } = ids;
   if (!/^[A-Za-z0-9_-]{10,100}$/.test(apiKey) || !/^[a-z0-9-]{1,64}$/.test(projectId)) return '';
-  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/products?pageSize=300&key=${apiKey}`;
+  // the PUBLIC CATALOGUE AGGREGATE (src/services/catalogueAggregate.ts: collection + MAX_PARTS; tests check they match):
+  // 1 read per part instead of one per product (2026-12-23)
+  const url = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/publicCatalogue?pageSize=20&key=${apiKey}`;
   return '<script>try{(function(){'
     + `if(/^#\\/product\\//.test(location.hash||''))return;`
     + `window.__catalogueEarly={projectId:${JSON.stringify(projectId)},r:fetch(${JSON.stringify(url)},{credentials:'omit',cache:'no-store'})`

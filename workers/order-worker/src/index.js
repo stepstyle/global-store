@@ -33,7 +33,7 @@ import { changeOrderStatus, syncDirectStatusChanges } from './fulfilment.js';
 import { claimOrder } from './claims.js';
 import { recomputeProductRating } from './ratings.js';
 import { reviewState, submitReview, eligibleOrders, createReviewLink, moderateReview } from './reviews.js';
-import { wheelState, wheelPublic, spinWheel, expireUnclaimedPrizes } from './wheel.js';
+import { wheelState, wheelPublicCached, clearWheelPublicCache, spinWheel, expireUnclaimedPrizes } from './wheel.js';
 import { adminWheelGet, adminWheelSave, adminWheelSpins } from './wheel-admin.js';
 import { guestSpin, guestState, claimGuest, releaseExpiredGuestHolds } from './wheel-guest.js';
 import { sendPendingPurchases, withdrawMetaConsent, purchaseSummary } from './metaPurchase.js';
@@ -348,7 +348,7 @@ async function handle(request, env, ctx, cfg) {
     if (cfg.wheelMode === 'off') return reply({ ok: false, code: 'NOT_FOUND' }, 404);
     if (request.method !== 'GET') return reply({ ok: false, code: 'METHOD_NOT_ALLOWED' }, 405);
     if (!(await allowRequest(env, cfg, 'status', ip))) return reply({ ok: false, code: 'RATE_LIMITED' }, 429);
-    const r = await wheelPublic(fs, cfg);
+    const r = await wheelPublicCached(fs, cfg); // display only, <= 10 min (wheel.js)
     return reply(r.body, r.status);
   }
   // admin: campaign settings + prize log (requireAdmin on EVERY call; 404 when the wheel is off)
@@ -368,6 +368,7 @@ async function handle(request, env, ctx, cfg) {
     if (error === 413) return reply({ ok: false, code: 'PAYLOAD_TOO_LARGE' }, 413);
     if (error || !body || typeof body !== 'object') return reply({ ok: false, code: 'INVALID_JSON' }, 400);
     const r = await adminWheelSave(fs, cfg, body, who.uid);
+    clearWheelPublicCache();
     return reply(r.body, r.status);
   }
   // spin WITHOUT an account (owner's rule): the browser's random ticket names the stored result; the claim (signed in,
@@ -380,7 +381,7 @@ async function handle(request, env, ctx, cfg) {
     const { body, error } = await readJsonBody(request, 1024);
     if (error === 413) return reply({ ok: false, code: 'PAYLOAD_TOO_LARGE' }, 413);
     if (error || !body || typeof body !== 'object') return reply({ ok: false, code: 'INVALID_JSON' }, 400);
-    if (url.pathname === '/wheel/guest/spin') { await releaseLapsed(fs, cfg); const r = await guestSpin(fs, cfg, body.ticket, ip); return reply(r.body, r.status); }
+    if (url.pathname === '/wheel/guest/spin') { await releaseLapsed(fs, cfg); const r = await guestSpin(fs, cfg, body.ticket, ip); clearWheelPublicCache(); return reply(r.body, r.status); }
     if (isState) { const r = await guestState(fs, cfg, body.ticket); return reply(r.body, r.status); }
     const who = await signedInUid(request, cfg);
     if (!who.ok) return reply({ ok: false, code: who.code }, 401);
@@ -408,6 +409,7 @@ async function handle(request, env, ctx, cfg) {
     if (!who.emailVerified) return reply({ ok: false, code: 'WHEEL_ACCOUNT_NOT_VERIFIED' }, 403);
     await releaseLapsed(fs, cfg);
     const r = await spinWheel(fs, cfg, who.uid, { email: who.email });
+    clearWheelPublicCache();
     return reply(r.body, r.status);
   }
 

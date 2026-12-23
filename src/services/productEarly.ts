@@ -66,6 +66,15 @@ function decodeFields(fields: any): Record<string, unknown> {
   return out;
 }
 
+/** REST fields -> plain JS data exactly as the SDK gives it; null when any value is not plain data (Timestamp…) */
+export function decodePlainFields(fields: any): Record<string, unknown> | null {
+  try {
+    return decodeFields(fields);
+  } catch {
+    return null;
+  }
+}
+
 /** a Firestore REST document of `products/<id>` -> the same object the catalogue read builds ({...data, id}); else null */
 export function decodeProductDocument(json: any, id: string): Product | null {
   try {

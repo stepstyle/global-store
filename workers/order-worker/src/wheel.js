@@ -15,7 +15,7 @@
 // A prize goes into an order through the normal order flow (orders.js): the gift line is reserved with the order,
 // deducted once on delivery and released on cancellation by the same reservation code as any other line.
 
-import { encodeFields, decodeFields, isConflict } from './firestore.js';
+import { encodeFields, decodeFields, isConflict, wheelDataEpoch } from './firestore.js';
 import { log } from './http.js';
 import { resolveLine, reservedOf } from './reservations.js';
 
@@ -690,10 +690,36 @@ export async function wheelPublic(fs, cfg, { now = Date.now() } = {}) {
   const { campaign } = await readCampaign(fs, cfg);
   const open = campaignOpen(campaign, now);
   const slots = open.ok ? displaySlots(campaign, await poolRemaining(fs, cfg.wheelCampaignId, campaign), now) : [];
+  // the next moment this answer changes by itself (the campaign or a segment starts / ends) — for wheelPublicCached
+  const times = [campaign?.startsAt, campaign?.endsAt, ...(Array.isArray(campaign?.prizes) ? campaign.prizes : []).flatMap((p) => [p?.startsAt, p?.endsAt])];
+  const nextChangeAt = times.map(Number).filter((t) => Number.isFinite(t) && t > now).reduce((m, t) => Math.min(m, t), Infinity);
   return {
     status: 200,
+    nextChangeAt,
     body: { ok: true, campaign: open.ok ? 'open' : open.code, slots, minOrderJod: campaign?.minOrderJod ?? null, minOrderRule: campaign?.minOrderRule ?? 'gte', prizeHoldMinutes: prizeHoldMs(cfg) / 60_000, terms: campaign?.terms ?? '', termsEn: campaign?.termsEn ?? '', giftOnCancel: campaign?.giftOnCancel ?? 'expire', spinPerOrder: campaign?.spinPerOrder !== false },
   };
+}
+
+// ---- GET /wheel/public kept in THIS Worker instance's memory (2026-12-23) ----------------------------------------------
+// The public wheel is the same for every visitor and was read on every page load: 14 Firestore reads each (campaign,
+// pools, gift stock) — on the free plan's 50,000 reads a day a large share. Kept up to 10 minutes, never past the moment
+// the campaign or a segment starts / ends, and dropped at once by a spin or a campaign save in this instance.
+// DISPLAY ONLY: a spin / claim / order always reads the live campaign, pools, budget and stock itself.
+export const WHEEL_PUBLIC_TTL_MS = 10 * 60_000;
+let publicMemo = null;
+export function clearWheelPublicCache() { publicMemo = null; }
+// (wheelDataEpoch: any write of this instance to products / wheelPool / wheelCampaigns also drops it — firestore.js)
+export async function wheelPublicCached(fs, cfg, { now = Date.now() } = {}) {
+  const key = `${cfg.wheelMode}|${cfg.wheelCampaignId}`;
+  if (publicMemo && publicMemo.key === key && publicMemo.epoch === wheelDataEpoch() && now >= publicMemo.at && now < publicMemo.until) {
+    return { status: publicMemo.status, body: publicMemo.body, cached: true };
+  }
+  const epoch = wheelDataEpoch(); // taken BEFORE the reads: a write during them makes this copy unusable
+  const r = await wheelPublic(fs, cfg, { now });
+  if (r.status === 200) {
+    publicMemo = { key, epoch, at: now, until: Math.min(now + WHEEL_PUBLIC_TTL_MS, r.nextChangeAt ?? Infinity), status: r.status, body: r.body };
+  }
+  return { status: r.status, body: r.body, cached: false };
 }
 
 /** GET /wheel/state — what this account has: chances, stored results (labels + status), campaign open or not. */

@@ -84,5 +84,7 @@ test('fonts: the preloads become one script that asks for them on every page EXC
 test('catalogue: asked for when the app starts (not after the first render), taken once, then read normally', () => {
   const app = src('src/App.tsx');
   assert.match(app, /if \(typeof window !== 'undefined'\) \{ firstCatalogue = storageDb\.products\.getAll\(\); firstCatalogue\.catch\(\(\) => \{\}\); \}/);
-  assert.match(app, /const early = firstCatalogue;\n      firstCatalogue = null;\n      const data = await \(early \?\? storageDb\.products\.getAll\(\)\);/);
+  assert.match(app, /const early = fresh \? null : firstCatalogue;\n      if \(!fresh\) firstCatalogue = null;\n      const data = await \(early \?\? \(fresh \? storageDb\.products\.getAllFresh\(\) : storageDb\.products\.getAll\(\)\)\);/);
+  // 2026-12-23: the dashboard's reads are always fresh (the full collection) and rebuild the visitors' aggregate
+  assert.match(app, /if \(fresh && data && data\.length\) void publishPublicCatalogue\(data\);/);
 });

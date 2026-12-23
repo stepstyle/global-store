@@ -91,6 +91,38 @@ function docFrom(d) {
 
 let tokenCache = { token: null, exp: 0 };
 
+/**
+ * PUBLIC CATALOGUE (2026-12-23, src/services/catalogueAggregate.ts in the site): visitors read one aggregate document
+ * plus the products whose `catUpdatedAtMs` is newer than it. So EVERY write of a product document made by this Worker
+ * (stock on delivery / acceptance / cancellation, ratings…) carries the stamp — added here, in the SAME commit, for
+ * every caller now and later. Only `products/{id}` updates; field masks get the stamp too; transforms / deletes /
+ * preconditions untouched. Returns new write objects (the caller's are not modified).
+ */
+export const CATALOGUE_STAMP_FIELD = 'catUpdatedAtMs';
+export function stampProductWrites(writes, root, now = Date.now()) {
+  if (!Array.isArray(writes)) return writes;
+  const prefix = `${root}/products/`;
+  return writes.map((w) => {
+    const name = w?.update?.name;
+    if (typeof name !== 'string' || !name.startsWith(prefix) || name.slice(prefix.length).includes('/')) return w;
+    const out = { ...w, update: { ...w.update, fields: { ...(w.update.fields || {}), [CATALOGUE_STAMP_FIELD]: { integerValue: String(now) } } } };
+    if (w.updateMask && Array.isArray(w.updateMask.fieldPaths) && !w.updateMask.fieldPaths.includes(CATALOGUE_STAMP_FIELD)) {
+      out.updateMask = { ...w.updateMask, fieldPaths: [...w.updateMask.fieldPaths, CATALOGUE_STAMP_FIELD] };
+    }
+    return out;
+  });
+}
+
+/**
+ * WRITE EPOCH (2026-12-23): bumped by every commit of THIS Worker instance that touches what the public wheel shows
+ * (products = gift stock, wheelPool, wheelCampaigns). wheel.js drops its in-memory /wheel/public copy when it changed,
+ * so an order, a cancellation, the cron or a spin handled here is visible at once (other instances: <= 10 minutes).
+ */
+let writeEpoch = 0;
+export const wheelDataEpoch = () => writeEpoch;
+const WHEEL_DATA_RE = /\/documents\/(products|wheelPool|wheelCampaigns)\//;
+const touchesWheelData = (writes) => Array.isArray(writes) && writes.some((w) => WHEEL_DATA_RE.test(w?.update?.name || w?.delete || w?.transform?.document || ''));
+
 export class Firestore {
   constructor(cfg) {
     this.cfg = cfg;
@@ -146,7 +178,10 @@ export class Firestore {
 
   /** Returns { ok, status, data } — callers inspect isConflict(). */
   commit(writes) {
-    return this.request('POST', `${this.base}:commit`, { writes });
+    if (touchesWheelData(writes)) writeEpoch++;
+    return this.request('POST', `${this.base}:commit`, { writes: stampProductWrites(writes, this.root) }).finally(() => {
+      if (touchesWheelData(writes)) writeEpoch++; // also after it landed: a read that raced the commit is not kept
+    });
   }
 
   async runQuery(structuredQuery) {

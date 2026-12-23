@@ -21,10 +21,15 @@ import {
   onSnapshot,
   serverTimestamp,
   runTransaction,
+  writeBatch,
 } from 'firebase/firestore';
 import { saveProductGuarded } from './stockMerge';
 import { takeEarlyCatalogue } from './catalogueEarly';
 import { createProductsIfAbsent, ProductExistsError } from './csvImport';
+import {
+  CATALOGUE_COLLECTION, STAMP_FIELD, DELTA_SLACK_MS, assembleCatalogue, buildCatalogueParts, deltaSinceMs, mergeChanged,
+  newCatalogueVersion, sameProducts, toStoredPart, type AssembledCatalogue,
+} from './catalogueAggregate';
 
 import {
   createUserWithEmailAndPassword,
@@ -136,8 +141,116 @@ const ensureProductSearchFields = (p: Product): Product => {
     nameIndex,
     createdAt,
     ratingAvg,
+    // the public catalogue aggregate shows changes made after it was built from this stamp (catalogueAggregate.ts)
+    [STAMP_FIELD]: Date.now(),
   } as Product;
 };
+
+// ==============================
+// ✅ Public catalogue: aggregate + changes (2026-12-23, see catalogueAggregate.ts)
+// ==============================
+
+/** the full `products` collection — the dashboard's read, and the visitor's fallback (unchanged old read) */
+async function readAllProducts(): Promise<Product[]> {
+  // the fast path: ONE REST request (Firestore Lite, see firebase.ts). Any problem (chunk not loaded, network, a special
+  // Firestore value the full SDK must keep, e.g. a Timestamp an admin save would write back) -> the full-SDK read
+  try {
+    const lite = await firestoreLite();
+    if (lite) {
+      const snap = await lite.m.getDocs(lite.m.collection(lite.db, 'products'));
+      const list = snap.docs.map((d) => ({ ...(d.data() as any), id: d.id } as Product));
+      if (!list.some(hasSpecialValue)) return list;
+    }
+  } catch (e) {
+    if (import.meta.env.DEV) console.warn('catalogue: Lite read failed, using the full SDK', e);
+  }
+  try {
+    const snapshot = await getDocs(collection(firestore, 'products'));
+    if (snapshot.empty) return [];
+    return snapshot.docs.map((d) => ({ ...(d.data() as any), id: d.id } as Product));
+  } catch (e) {
+    console.error(e);
+    return [];
+  }
+}
+
+const partsFromSnapshot = (docs: Array<{ id: string; data: () => any }>) => docs.map((d) => {
+  const x = d.data() || {};
+  const { builtAt, ...rest } = x;
+  return { ...rest, builtAtMs: builtAt && typeof builtAt.toMillis === 'function' ? builtAt.toMillis() : NaN };
+});
+
+/** the aggregate with Lite (when the early GET did not bring it) */
+async function readAggregate(): Promise<AssembledCatalogue | null> {
+  const lite = await firestoreLite();
+  if (!lite) return null;
+  const snap = await lite.m.getDocs(lite.m.collection(lite.db, CATALOGUE_COLLECTION));
+  return assembleCatalogue(partsFromSnapshot(snap.docs as any) as any);
+}
+
+/** the products written since the aggregate was built (1 read when none); throws when they cannot be read */
+async function readChangedSince(sinceMs: number): Promise<Product[]> {
+  const lite = await firestoreLite();
+  if (!lite) throw new Error('catalogue: no Firestore');
+  const q = lite.m.query(lite.m.collection(lite.db, 'products'), lite.m.where(STAMP_FIELD, '>', sinceMs));
+  const snap = await lite.m.getDocs(q);
+  const list = snap.docs.map((d) => ({ ...(d.data() as any), id: d.id } as Product));
+  if (list.some(hasSpecialValue)) throw new Error('catalogue: special value in a changed product');
+  return list;
+}
+
+/**
+ * What a visitor sees: the aggregate (early GET, else Lite) + the products changed since it was built. If the aggregate
+ * is missing / invalid, or the changes cannot be read, the full catalogue is read as before — a possibly stale list is
+ * never shown.
+ */
+async function readPublicCatalogue(): Promise<Product[]> {
+  const early = takeEarlyCatalogue();
+  let agg: AssembledCatalogue | null = early ? await early.catch(() => null) : null;
+  if (!agg) agg = await readAggregate().catch(() => null);
+  if (agg) {
+    try {
+      return mergeChanged(agg.products, await readChangedSince(deltaSinceMs(agg.builtAtMs)));
+    } catch (e) {
+      if (import.meta.env.DEV) console.warn('catalogue: changes not readable, reading everything', e);
+    }
+  }
+  return readAllProducts();
+}
+
+// one read per page load for every caller (catalogue, assistant…): the same answer for 60 s; the dashboard's own
+// reads (getAllFresh) always read again and replace it
+let publicMemo: { at: number; p: Promise<Product[]> } | null = null;
+const PUBLIC_MEMO_MS = 60_000;
+
+/**
+ * DASHBOARD ONLY (admin signed in): write the aggregate from the FRESH full catalogue when it differs, or when products
+ * were stamped after it was built (moves the "changed since" bound forward). One atomic batch: readers see the old or
+ * the new aggregate, never a mix. 'same' = nothing written; 'skipped' = not plain data / too big / not allowed.
+ */
+export async function publishPublicCatalogue(fresh: Product[]): Promise<'written' | 'same' | 'skipped'> {
+  if (!firebaseReady() || !Array.isArray(fresh)) return 'skipped';
+  try {
+    const curSnap = await getDocs(collection(firestore, CATALOGUE_COLLECTION));
+    const cur = assembleCatalogue(partsFromSnapshot(curSnap.docs as any) as any);
+    const newest = fresh.reduce((m, p) => Math.max(m, Number((p as any)[STAMP_FIELD]) || 0), 0);
+    if (cur && sameProducts(cur.products, fresh) && newest <= cur.builtAtMs - DELTA_SLACK_MS) return 'same';
+    const parts = buildCatalogueParts(fresh, newCatalogueVersion());
+    if (!parts) return 'skipped';
+    const batch = writeBatch(firestore);
+    for (const p of parts) batch.set(doc(firestore, CATALOGUE_COLLECTION, `part-${p.part}`), { ...toStoredPart(p), builtAt: serverTimestamp() } as any);
+    for (const d of curSnap.docs) {
+      const n = Number((/^part-(\d+)$/.exec(d.id) || [])[1]);
+      if (!Number.isInteger(n) || n >= parts.length) batch.delete(d.ref);
+    }
+    await batch.commit();
+    publicMemo = null;
+    return 'written';
+  } catch (e) {
+    console.warn('catalogue: the public aggregate was not written', e);
+    return 'skipped';
+  }
+}
 
 /**
  * ✅ Local fallback only (when Firebase isn't available)
@@ -222,38 +335,28 @@ export type ProductListResult = {
  */
 export const db = {
   products: {
+    /** what visitors see: the public aggregate + the products changed since (see readPublicCatalogue) */
     getAll: async (): Promise<Product[]> => {
       if (firebaseReady()) {
-        // the fastest path, for the app's FIRST read only: the plain GET started at page start (catalogueEarly.ts — no
-        // CORS preflight, so one network wait instead of two). null (odd data, error, >1 page) -> the reads below.
-        const early = takeEarlyCatalogue();
-        if (early) {
-          const list = await early.catch(() => null);
-          if (list) return list;
+        if (!publicMemo || Date.now() - publicMemo.at > PUBLIC_MEMO_MS) {
+          const p = readPublicCatalogue();
+          publicMemo = { at: Date.now(), p };
+          p.catch(() => { if (publicMemo?.p === p) publicMemo = null; });
         }
-        // the fast path: ONE REST request (Firestore Lite, see firebase.ts). Any problem (chunk not loaded, network,
-        // a special Firestore value the full SDK must keep, e.g. a Timestamp an admin save would write back) -> the
-        // usual full-SDK read below, unchanged
-        try {
-          const lite = await firestoreLite();
-          if (lite) {
-            const snap = await lite.m.getDocs(lite.m.collection(lite.db, 'products'));
-            const list = snap.docs.map((d) => ({ ...(d.data() as any), id: d.id } as Product));
-            if (!list.some(hasSpecialValue)) return list;
-          }
-        } catch (e) {
-          if (import.meta.env.DEV) console.warn('catalogue: Lite read failed, using the full SDK', e);
-        }
-        try {
-          const snapshot = await getDocs(collection(firestore, 'products'));
-          if (snapshot.empty) return [];
-          return snapshot.docs.map((d) => ({ ...(d.data() as any), id: d.id } as Product));
-        } catch (e) {
-          console.error(e);
-          return [];
-        }
+        return publicMemo.p;
       }
 
+      await ensureLocalCatalog();
+      return JSON.parse(localStorage.getItem(KEYS.PRODUCTS) || '[]');
+    },
+
+    /** the dashboard's read: the full `products` collection, always fresh (never the aggregate) */
+    getAllFresh: async (): Promise<Product[]> => {
+      if (firebaseReady()) {
+        const list = await readAllProducts();
+        publicMemo = { at: Date.now(), p: Promise.resolve(list) };
+        return list;
+      }
       await ensureLocalCatalog();
       return JSON.parse(localStorage.getItem(KEYS.PRODUCTS) || '[]');
     },
@@ -387,7 +490,7 @@ export const db = {
     delete: async (id: string): Promise<Product[]> => {
       if (firebaseReady()) {
         await deleteDoc(doc(firestore, 'products', id));
-        return db.products.getAll();
+        return db.products.getAllFresh();
       }
 
       const products = JSON.parse(localStorage.getItem(KEYS.PRODUCTS) || '[]');
@@ -406,7 +509,7 @@ export const db = {
       if (firebaseReady()) {
         const enriched = ensureProductSearchFields(updatedProduct);
         await saveProductGuarded({ runTransaction: runTransaction as any, doc: doc as any }, firestore, enriched as any, baseline as any, cleanForFirestore);
-        return db.products.getAll();
+        return db.products.getAllFresh();
       }
 
       const products = JSON.parse(localStorage.getItem(KEYS.PRODUCTS) || '[]');

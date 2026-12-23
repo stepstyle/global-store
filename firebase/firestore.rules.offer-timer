@@ -65,6 +65,21 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
+    // PUBLIC CATALOGUE AGGREGATE (2026-12-23, src/services/catalogueAggregate.ts): the product list in 1–20 documents
+    // so a visit costs ~2 reads instead of one per product. Same data as /products (public), written by an admin's
+    // dashboard only; builtAt must be the server time of the write (visitors read products changed after it).
+    match /publicCatalogue/{part} {
+      allow read: if true;
+      allow create, update: if isAdmin() && part.matches('part-[0-9]{1,2}')
+        && request.resource.data.keys().hasOnly(['schema', 'version', 'part', 'parts', 'count', 'json', 'builtAt'])
+        && request.resource.data.schema == 1
+        && request.resource.data.json is string
+        && request.resource.data.version is string
+        && request.resource.data.part is int && request.resource.data.parts is int && request.resource.data.count is int
+        && request.resource.data.builtAt == request.time;
+      allow delete: if isAdmin();
+    }
+
     // ✅ الأقسام: قراءة للجميع، تعديل للأدمن/المالك فقط
     match /categories/{id} {
       allow read: if true;
