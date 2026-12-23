@@ -350,11 +350,21 @@ export async function runTimerScenarios(ctx) {
   // ---------------------------------------------------------------- TM13 nothing else changed
   await check('TM13', 'every other document unchanged (products, prices, discounts, wheel, roles); only siteSettings/offerTimer + the test customer', async () => {
     const after = await ctx.dumpAll();
-    const changed = [];
+    const changed = []; const aggregate = [];
     for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
       if (k === 'siteSettings/offerTimer') continue;
       if (!(k in before) && k.startsWith('users/') && after[k].includes('زبون اختبار')) continue; // the TM02 customer
+      if (/^publicCatalogue\/part-\d+$/.test(k)) { aggregate.push(k); continue; } // checked below: an exact copy of products
       if (before[k] !== after[k]) changed.push(k);
+    }
+    // the admin's dashboard rebuilt the PUBLIC CATALOGUE AGGREGATE (2026-12-23): allowed only as an exact copy of the
+    // (unchanged) products — same ids, same data
+    if (aggregate.length) {
+      const { decodePlainFields } = await import('../../../../src/services/productEarly.ts');
+      const { sameProducts } = await import('../../../../src/services/catalogueAggregate.ts');
+      const inAgg = aggregate.flatMap((k) => JSON.parse(JSON.parse(after[k]).json.stringValue));
+      const live = Object.keys(after).filter((k) => /^products\/[^/]+$/.test(k)).map((k) => ({ ...decodePlainFields(JSON.parse(after[k])), id: k.slice(9) }));
+      if (!sameProducts(inAgg, live)) changed.push(`${aggregate.join(',')} (NOT an exact copy of products)`);
     }
     must(!changed.length, `changed: ${changed.slice(0, 8).join(', ')}`);
     for (const t of [admin, visitor, device2]) { const e = await errs(t); must(!e.length, `page errors: ${e.join(' | ')}`); }
