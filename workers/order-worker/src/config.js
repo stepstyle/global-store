@@ -214,6 +214,9 @@ export function loadConfig(env = {}) {
   const wheelMode = oneOf(env.WHEEL_MODE, ['off', 'test', 'live'], 'off');
   if (!wheelMode) errors.push('WHEEL_MODE must be off|test|live');
   const wheelCampaignId = str(env.WHEEL_CAMPAIGN);
+  // /wheel/public memory copy (wheel.js): default 10 min; 0 = off; never more than 10 min
+  const wheelCacheRaw = str(env.WHEEL_PUBLIC_CACHE_MS);
+  const wheelPublicCacheMs = wheelCacheRaw === '' ? 600_000 : Math.max(0, Math.min(600_000, Number.isFinite(Number(wheelCacheRaw)) ? Math.floor(Number(wheelCacheRaw)) : 600_000));
   if (wheelMode !== 'off' && !/^[a-z0-9-]{3,40}$/.test(wheelCampaignId)) errors.push('WHEEL_MODE=test requires WHEEL_CAMPAIGN (a campaign id: a-z 0-9 -)');
   // server-only HMAC key for delivery numbers (src/wheel.js phoneKey); never in a browser bundle, never logged
   const wheelPhoneSecret = str(env.WHEEL_PHONE_SECRET);
@@ -326,6 +329,7 @@ export function loadConfig(env = {}) {
     orderSignIn,
     wheelMode,
     wheelCampaignId,
+    wheelPublicCacheMs,
     wheelPhoneSecret,
     // spin BEFORE signing in (src/wheel-guest.js): guest spins per IP per day (0 = no guest spin; a shared mobile IP can
     // serve several homes, so not too low), and how long a won unit is held for an unclaimed ticket

@@ -124,3 +124,16 @@ test('wheel cache: a commit of THIS instance to products / wheelPool / wheelCamp
     assert.equal((await wheelPublicCached(fs, cfg, { now: t0 + 4 })).cached, false, 'a delete counts too');
   } finally { globalThis.fetch = realFetch; }
 });
+
+test('wheel cache setting: WHEEL_PUBLIC_CACHE_MS=0 = no memory copy; default and maximum 10 minutes', async () => {
+  const fs = fakeFs(CAMPAIGN); const t0 = Date.parse('2026-06-01T00:00:00Z');
+  await wheelPublicCached(fs, { ...cfg, wheelPublicCacheMs: 0 }, { now: t0 });
+  assert.equal((await wheelPublicCached(fs, { ...cfg, wheelPublicCacheMs: 0 }, { now: t0 + 1 })).cached, false);
+  clearWheelPublicCache();
+  await wheelPublicCached(fs, { ...cfg, wheelPublicCacheMs: 99 * 60_000 }, { now: t0 });
+  assert.equal((await wheelPublicCached(fs, { ...cfg, wheelPublicCacheMs: 99 * 60_000 }, { now: t0 + WHEEL_PUBLIC_TTL_MS })).cached, false, 'capped at 10 min');
+  const { loadConfig } = await import('../../src/config.js');
+  const src = readFileSync(new URL('../../src/config.js', import.meta.url), 'utf8');
+  assert.match(src, /wheelCacheRaw === '' \? 600_000/);
+  assert.equal(typeof loadConfig, 'function');
+});

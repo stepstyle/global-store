@@ -918,6 +918,9 @@ try {
     ...(SUITE === 'visual' || SUITE === 'preview' || SUITE === 'store' || SUITE === 'reviews' || SUITE === 'timer' ? { STOCK_POLICY: 'on_delivery', APPROVAL_MODE: 'off', PRICE_CHECK_MODE: 'enforce', TURNSTILE_MODE: 'log' } : {}),
     // preview: the DEMO prize wheel (TEST mode, local demo campaign, a random per-run phone secret never written anywhere;
     // a generous guest-spin limit so a person can try it again and again)
+    // the harness changes campaigns / pools DIRECTLY in the emulator (behind the Worker): no /wheel/public memory copy here
+    // (production: 10 min, dropped by every change made through the Worker — test/unit/read-savings.test.mjs)
+    WHEEL_PUBLIC_CACHE_MS: '0',
     ...(PREVIEW_WHEEL ? { WHEEL_MODE: 'test', WHEEL_CAMPAIGN: WHEEL_CAMPAIGN_ID, WHEEL_PHONE_SECRET: randomBytes(32).toString('hex'), WHEEL_GUEST_PER_IP_DAY: '200' } : {}),
     // prize wheel: TEST mode with a TEST campaign, a random per-run HMAC secret (never written anywhere), production
     // settings otherwise (except Turnstile: the local web app sends no token)

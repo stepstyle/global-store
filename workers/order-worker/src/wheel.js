@@ -716,8 +716,9 @@ export async function wheelPublicCached(fs, cfg, { now = Date.now() } = {}) {
   }
   const epoch = wheelDataEpoch(); // taken BEFORE the reads: a write during them makes this copy unusable
   const r = await wheelPublic(fs, cfg, { now });
-  if (r.status === 200) {
-    publicMemo = { key, epoch, at: now, until: Math.min(now + WHEEL_PUBLIC_TTL_MS, r.nextChangeAt ?? Infinity), status: r.status, body: r.body };
+  const ttl = Number.isFinite(cfg.wheelPublicCacheMs) ? Math.min(cfg.wheelPublicCacheMs, WHEEL_PUBLIC_TTL_MS) : WHEEL_PUBLIC_TTL_MS;
+  if (r.status === 200 && ttl > 0) {
+    publicMemo = { key, epoch, at: now, until: Math.min(now + ttl, r.nextChangeAt ?? Infinity), status: r.status, body: r.body };
   }
   return { status: r.status, body: r.body, cached: false };
 }
