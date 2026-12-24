@@ -21,14 +21,18 @@ import {
   onSnapshot,
   serverTimestamp,
   runTransaction,
-  writeBatch,
+  getAggregateFromServer,
+  getCountFromServer,
+  count,
+  sum,
 } from 'firebase/firestore';
+import { MAX_WINDOW, NEW_ORDERS_CAP, SEARCH_LIMIT, classifyOrderSearch, isNewOrder, sortNewestFirst } from './adminOrderFeed';
 import { saveProductGuarded } from './stockMerge';
 import { takeEarlyCatalogue } from './catalogueEarly';
 import { createProductsIfAbsent, ProductExistsError } from './csvImport';
 import {
-  CATALOGUE_COLLECTION, STAMP_FIELD, DELTA_SLACK_MS, assembleCatalogue, buildCatalogueParts, deltaSinceMs, mergeChanged,
-  newCatalogueVersion, sameProducts, toStoredPart, type AssembledCatalogue,
+  CATALOGUE_COLLECTION, STAMP_FIELD, assembleCatalogue, buildCatalogueParts, deltaSinceMs, mergeChanged,
+  newCatalogueVersion, toStoredPart, decidePublish, partsToDelete, type AssembledCatalogue,
 } from './catalogueAggregate';
 
 import {
@@ -223,33 +227,86 @@ async function readPublicCatalogue(): Promise<Product[]> {
 let publicMemo: { at: number; p: Promise<Product[]> } | null = null;
 const PUBLIC_MEMO_MS = 60_000;
 
+/** what a publish did, and the aggregate version stored afterwards ('newer' = another admin session published since
+ *  the list was read: nothing overwritten, read again and retry) */
+export type PublishResult = { result: 'written' | 'same' | 'newer' | 'skipped'; version: string | null };
+
+/** DASHBOARD ONLY: the stored aggregate's version (1 read), taken BEFORE the full list is read (publish guard) */
+export async function readCatalogueVersion(): Promise<string | null | undefined> {
+  if (!firebaseReady()) return undefined;
+  try {
+    const d = await getDoc(doc(firestore, CATALOGUE_COLLECTION, 'part-0'));
+    return d.exists() ? String((d.data() as any)?.version ?? '') || null : null;
+  } catch {
+    return undefined; // unknown -> the publish runs without the guard (as before)
+  }
+}
+
 /**
  * DASHBOARD ONLY (admin signed in): write the aggregate from the FRESH full catalogue when it differs, or when products
- * were stamped after it was built (moves the "changed since" bound forward). One atomic batch: readers see the old or
- * the new aggregate, never a mix. 'same' = nothing written; 'skipped' = not plain data / too big / not allowed.
+ * were stamped after it was built (moves the "changed since" bound forward).
+ * ONE TRANSACTION + VERSION CHECK (2026-12-24): the stored parts are read and written in the same transaction, and the
+ * build is written only if the stored version is still the one seen BEFORE the list was read (opts.baseVersion, from
+ * readCatalogueVersion). Two admin sessions (tabs / devices) can therefore never put an older list over a newer one:
+ * the later one gets 'newer' and reads again. No device clock is involved. Readers see the old or the new aggregate,
+ * never a mix. 'skipped' = not plain data / too big / not allowed / failed (opts.strict: thrown instead).
  */
-export async function publishPublicCatalogue(fresh: Product[]): Promise<'written' | 'same' | 'skipped'> {
-  if (!firebaseReady() || !Array.isArray(fresh)) return 'skipped';
+export async function publishPublicCatalogue(fresh: Product[], opts: { baseVersion?: string | null; strict?: boolean; changed?: Product[] } = {}): Promise<PublishResult> {
+  const skipped = (why: string): PublishResult => {
+    if (opts.strict) throw new Error(`catalogue: ${why}`);
+    return { result: 'skipped', version: null };
+  };
+  if (!firebaseReady() || !Array.isArray(fresh)) return skipped('Firebase not ready');
   try {
-    const curSnap = await getDocs(collection(firestore, CATALOGUE_COLLECTION));
-    const cur = assembleCatalogue(partsFromSnapshot(curSnap.docs as any) as any);
-    const newest = fresh.reduce((m, p) => Math.max(m, Number((p as any)[STAMP_FIELD]) || 0), 0);
-    if (cur && sameProducts(cur.products, fresh) && newest <= cur.builtAtMs - DELTA_SLACK_MS) return 'same';
     const parts = buildCatalogueParts(fresh, newCatalogueVersion());
-    if (!parts) return 'skipped';
-    const batch = writeBatch(firestore);
-    for (const p of parts) batch.set(doc(firestore, CATALOGUE_COLLECTION, `part-${p.part}`), { ...toStoredPart(p), builtAt: serverTimestamp() } as any);
-    for (const d of curSnap.docs) {
-      const n = Number((/^part-(\d+)$/.exec(d.id) || [])[1]);
-      if (!Number.isInteger(n) || n >= parts.length) batch.delete(d.ref);
-    }
-    await batch.commit();
-    publicMemo = null;
-    return 'written';
+    if (!parts) return skipped('the aggregate cannot be built from this list');
+    // the ids stored now (also parts left over from an older, bigger build): listed first, then read in the transaction
+    const listed = (await getDocs(collection(firestore, CATALOGUE_COLLECTION))).docs.map((d) => d.id);
+    const ids = [...new Set(['part-0', ...listed, ...parts.map((p) => `part-${p.part}`)])];
+    const out = await runTransaction(firestore, async (tx): Promise<PublishResult> => {
+      const snaps = [];
+      for (const id of ids) snaps.push(await tx.get(doc(firestore, CATALOGUE_COLLECTION, id)));
+      const present = snaps.filter((x) => x.exists());
+      const p0 = present.find((x) => x.id === 'part-0');
+      const storedVersion = p0 ? String((p0.data() as any)?.version ?? '') || null : null;
+      const cur = assembleCatalogue(partsFromSnapshot(present as any) as any);
+      const decision = decidePublish(cur, storedVersion, fresh, opts.baseVersion, opts.changed);
+      if (decision !== 'write') return { result: decision, version: storedVersion };
+      for (const p of parts) tx.set(doc(firestore, CATALOGUE_COLLECTION, `part-${p.part}`), { ...toStoredPart(p), builtAt: serverTimestamp() } as any);
+      for (const n of partsToDelete(present.map((x) => x.id), parts.length)) tx.delete(doc(firestore, CATALOGUE_COLLECTION, `part-${n}`));
+      return { result: 'written', version: parts[0].version };
+    });
+    if (out.result === 'written') publicMemo = null;
+    return out;
   } catch (e) {
+    if (opts.strict) throw e;
     console.warn('catalogue: the public aggregate was not written', e);
-    return 'skipped';
+    return { result: 'skipped', version: null };
   }
+}
+
+/**
+ * DASHBOARD ONLY: delete a product so that visitors never keep seeing it. The "changed since" query cannot see a
+ * deleted document, so the aggregate is rewritten WITHOUT the product FIRST (strict: any failure stops here and the
+ * product is NOT deleted — the admin sees an error and can retry), and only then the document is deleted. Another
+ * session publishing in between -> read again (up to 3 tries). If the document delete fails after that, the product
+ * still exists but is missing from the aggregate until the next build (the dashboard's next open). A deleted product
+ * is never sold: the order Worker refuses an unknown product.
+ */
+export async function deleteProductEverywhere(id: string): Promise<Product[]> {
+  let without: Product[] = [];
+  for (let attempt = 1; ; attempt++) {
+    const baseVersion = await readCatalogueVersion();
+    const all = await readAllProducts();
+    without = all.filter((p) => p.id !== id);
+    if (without.length === all.length) break; // already gone
+    const r = await publishPublicCatalogue(without, { baseVersion, strict: true });
+    if (r.result !== 'newer') break;
+    if (attempt >= 3) throw new Error('catalogue: other admin sessions keep changing the catalogue — try again');
+  }
+  await deleteDoc(doc(firestore, 'products', id));
+  publicMemo = { at: Date.now(), p: Promise.resolve(without) };
+  return without;
 }
 
 /**
@@ -359,6 +416,17 @@ export const db = {
       }
       await ensureLocalCatalog();
       return JSON.parse(localStorage.getItem(KEYS.PRODUCTS) || '[]');
+    },
+
+    /**
+     * DASHBOARD ONLY: the FULL documents of the products written since sinceMs (every product write stamps
+     * catUpdatedAtMs in the same commit). After an order's stock moved (delivered / returned, by the Worker) the
+     * dashboard merges these over the list it already holds instead of reading the whole catalogue again.
+     */
+    getChangedFresh: async (sinceMs: number): Promise<Product[]> => {
+      if (!firebaseReady()) return [];
+      const snap = await getDocs(query(collection(firestore, 'products'), where(STAMP_FIELD, '>', Math.max(0, sinceMs))));
+      return snap.docs.map((d) => ({ ...(d.data() as any), id: d.id } as Product));
     },
 
     list: async (args: ProductListArgs): Promise<ProductListResult> => {
@@ -488,10 +556,7 @@ export const db = {
     },
 
     delete: async (id: string): Promise<Product[]> => {
-      if (firebaseReady()) {
-        await deleteDoc(doc(firestore, 'products', id));
-        return db.products.getAllFresh();
-      }
+      if (firebaseReady()) return deleteProductEverywhere(id);
 
       const products = JSON.parse(localStorage.getItem(KEYS.PRODUCTS) || '[]');
       const updated = products.filter((p: Product) => p.id !== id);
@@ -523,6 +588,81 @@ export const db = {
   },
 
     orders: {
+    /**
+     * ✅ Admin (2026-12-24, services/adminOrderFeed.ts): the LATEST `size` orders only, live (newest first).
+     * cb(list, full) — full = the window is full (older orders exist / may exist: "load older orders").
+     */
+    subscribeRecent: (size: number, cb: (orders: Order[], full: boolean) => void, onError?: (error: any) => void) => {
+      const n = Math.max(1, Math.min(MAX_WINDOW, Math.floor(size)));
+      if (firebaseReady()) {
+        const qRef = query(collection(firestore, 'orders'), orderBy('createdAt', 'desc'), limit(n));
+        return onSnapshot(qRef, (snap) => cb(snap.docs.map((d) => ({ ...(d.data() as any), id: d.id } as Order)), snap.size >= n), (error) => {
+          console.error('db.orders.subscribeRecent failed:', error);
+          onError?.(error);
+        });
+      }
+      const all = sortNewestFirst<Order>(JSON.parse(localStorage.getItem(KEYS.ORDERS) || '[]'));
+      cb(all.slice(0, n), all.length > n);
+      return () => {};
+    },
+
+    /** ✅ Admin: the orders still marked "new", live (the badge + the "new order" toast); capped, the count stays exact */
+    subscribeNew: (cb: (orders: Order[]) => void, onError?: (error: any) => void) => {
+      if (firebaseReady()) {
+        const qRef = query(collection(firestore, 'orders'), where('status', 'in', ['new', 'New', 'NEW']), limit(NEW_ORDERS_CAP));
+        return onSnapshot(qRef, (snap) => cb(snap.docs.map((d) => ({ ...(d.data() as any), id: d.id } as Order))), (error) => {
+          console.error('db.orders.subscribeNew failed:', error);
+          onError?.(error);
+        });
+      }
+      cb(JSON.parse(localStorage.getItem(KEYS.ORDERS) || '[]').filter(isNewOrder));
+      return () => {};
+    },
+
+    /**
+     * ✅ Admin: the totals WITHOUT reading the orders — Firestore aggregation (count + sum of `total`): billed 1 read per
+     * 1,000 orders. newCount = the exact number of "new" orders (the live "new" list is capped).
+     */
+    stats: async (): Promise<{ count: number; sales: number; newCount: number }> => {
+      if (firebaseReady()) {
+        const col = collection(firestore, 'orders');
+        const [all, fresh] = await Promise.all([
+          getAggregateFromServer(col, { count: count(), sales: sum('total') }),
+          getCountFromServer(query(col, where('status', 'in', ['new', 'New', 'NEW']))),
+        ]);
+        return { count: all.data().count, sales: Number(all.data().sales) || 0, newCount: fresh.data().count };
+      }
+      const list = JSON.parse(localStorage.getItem(KEYS.ORDERS) || '[]');
+      return { count: list.length, sales: list.reduce((s: number, o: any) => s + (Number(o.total) || 0), 0), newCount: list.filter(isNewOrder).length };
+    },
+
+    /**
+     * ✅ Admin: find ANY order (also one far older than the window) by its number, the customer's phone or e-mail —
+     * exact queries (a few reads), live like the list. cb(null) = nothing to search for (show the normal list).
+     */
+    subscribeSearch: (term: string, cb: (orders: Order[] | null) => void, onError?: (error: any) => void) => {
+      const s = classifyOrderSearch(term);
+      if (s.kind === 'none') { cb(null); return () => {}; }
+      if (!firebaseReady()) {
+        const all: any[] = JSON.parse(localStorage.getItem(KEYS.ORDERS) || '[]');
+        cb(all.filter((o) => (s.kind === 'id' && s.ids.includes(String(o.id))) || (s.kind === 'phone' && s.phones.includes(String(o.address?.phone || ''))) || (s.kind === 'email' && String(o.customerEmail || '').toLowerCase() === s.email)));
+        return () => {};
+      }
+      const fail = (error: any) => { console.error('db.orders.subscribeSearch failed:', error); onError?.(error); };
+      if (s.kind === 'id') {
+        const found = new Map<string, Order | null>();
+        const unsubs = s.ids.map((id) => onSnapshot(doc(firestore, 'orders', id), (d) => {
+          found.set(id, d.exists() ? ({ ...(d.data() as any), id: d.id } as Order) : null);
+          if (found.size === s.ids.length) cb([...new Map([...found.values()].filter(Boolean).map((o) => [o!.id, o!])).values()]);
+        }, fail));
+        return () => unsubs.forEach((u) => u());
+      }
+      const qRef = s.kind === 'phone'
+        ? query(collection(firestore, 'orders'), where('address.phone', 'in', s.phones), limit(SEARCH_LIMIT))
+        : query(collection(firestore, 'orders'), where('customerEmail', 'in', [s.email, term.trim()].filter((v, i, a) => a.indexOf(v) === i)), limit(SEARCH_LIMIT));
+      return onSnapshot(qRef, (snap) => cb(sortNewestFirst(snap.docs.map((d) => ({ ...(d.data() as any), id: d.id } as Order)))), fail);
+    },
+
     /**
      * ✅ Realtime subscription (Admin)
      */

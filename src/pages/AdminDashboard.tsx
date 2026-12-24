@@ -54,6 +54,7 @@ const AdminReviewsPanel = React.lazy(() => import('../components/reviews/AdminRe
 const AssistantKnowledgeAdmin = React.lazy(() => import('../components/AssistantKnowledgeAdmin'));
 import AdminReviewLink from '../components/reviews/AdminReviewLink';
 import { looksVerifiedOrder } from '../services/verifiedReviews';
+import { RECENT_WINDOW, OLDER_PAGE, MAX_WINDOW, NEW_ORDERS_CAP, sortNewestFirst, isNewOrder, statsFrom } from '../services/adminOrderFeed';
 
 const PAGE_SIZE = 100;
 
@@ -229,10 +230,34 @@ const AdminDashboard: React.FC = () => {
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingOrderId, setProcessingOrderId] = useState<string | null>(null); // للتحكم بمنع الأخطاء أثناء الضغط
 
-  const [orders, setOrders] = useState<Order[]>([]);
+  // orders shown (see the ORDERS effects below): the latest window, or the search results over it — never all orders
+  const [orderWindow, setOrderWindow] = useState(RECENT_WINDOW);
+  const [recentOrders, setRecentOrders] = useState<Order[]>([]);
+  const [olderExist, setOlderExist] = useState(false);
+  const [ordersLoading, setOrdersLoading] = useState(true);
+  const [orderSearchInput, setOrderSearchInput] = useState('');
+  const [orderSearch, setOrderSearch] = useState('');
+  const [searchResults, setSearchResults] = useState<Order[] | null>(null);
+  const [statsTick, setStatsTick] = useState(0);
+  const [newOrdersLive, setNewOrdersLive] = useState(0);
+  const [newOrdersServer, setNewOrdersServer] = useState(0);
+  // deleted in this tab: hidden at once (the live list drops it a moment later)
+  const [hiddenOrderIds, setHiddenOrderIds] = useState<Set<string>>(() => new Set());
+  const orders = useMemo(() => {
+    let list: Order[] = recentOrders;
+    if (orderSearch) {
+      const q = orderSearch.toLowerCase();
+      const local = recentOrders.filter((o: any) => [o.id, o.address?.name, o.address?.phone, o.customerEmail].some((v) => String(v || '').toLowerCase().includes(q)));
+      const byId = new Map<string, Order>();
+      for (const o of [...(searchResults || []), ...local]) byId.set(String(o.id), o);
+      list = sortNewestFirst([...byId.values()] as any[]) as Order[];
+    }
+    return hiddenOrderIds.size ? list.filter((o) => !hiddenOrderIds.has(String(o.id))) : list;
+  }, [recentOrders, orderSearch, searchResults, hiddenOrderIds]);
   const [stats, setStats] = useState({ sales: 0, orders: 0, users: 0, avg: 0 });
 
-  const [newOrdersCount, setNewOrdersCount] = useState(0);
+  // exact: the live "new" list, or the server count when more than the live cap are waiting
+  const newOrdersCount = newOrdersLive < NEW_ORDERS_CAP ? newOrdersLive : Math.max(newOrdersLive, newOrdersServer);
   const prevNewIdsRef = useRef<Set<string>>(new Set());
   const initializedRef = useRef(false);
   // order id -> inventory state (stock on delivery) seen in the previous snapshot (null until the first snapshot)
@@ -355,107 +380,111 @@ const AdminDashboard: React.FC = () => {
     setPage(1);
   }, [debouncedSearch]);
 
+  // ORDERS (2026-12-24, services/adminOrderFeed.ts): the latest orders live + the "new" ones live + the totals from
+  // Firestore aggregation; older orders through "load older orders" or the search box. Never the whole collection.
   useEffect(() => {
-    const maybeSubscribe = (db as any)?.orders?.subscribeAll;
+    let first = true;
+    setOrdersLoading(true);
+    const unsub = db.orders.subscribeRecent(orderWindow, (list, full) => {
+      const sorted = sortNewestFirst(list as any[]);
+      setRecentOrders(sorted as Order[]);
+      setOlderExist(full);
+      setOrdersLoading(false);
+      if (!first) setStatsTick((n) => n + 1);
+      first = false;
 
-    if (typeof maybeSubscribe === 'function') {
-      const unsub = maybeSubscribe(
-        (allOrders: any[]) => {
-          const sorted = [...(allOrders || [])].sort(
-            (a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)
-          );
-
-          setOrders(sorted);
-
-          const totalSales = sorted.reduce(
-            (sum, o: any) => sum + (Number(o.total) || 0),
-            0
-          );
-          const totalUsers = JSON.parse(localStorage.getItem('anta_users') || '[]').length;
-
-          setStats({
-            sales: totalSales,
-            orders: sorted.length,
-            users: totalUsers,
-            avg: sorted.length > 0 ? Math.round(totalSales / sorted.length) : 0,
-          });
-
-          const newIds = sorted
-            .filter((o: any) => String(o.status || '').toLowerCase() === 'new')
-            .map((o: any) => String(o.id));
-
-          setNewOrdersCount(newIds.length);
-
-          const prev = prevNewIdsRef.current;
-          const current = new Set(newIds);
-
-          if (initializedRef.current) {
-            const hasNew = newIds.some((id) => !prev.has(id));
-            if (hasNew) showToast?.('✅ طلب جديد وصل!', 'success');
-          } else {
-            initializedRef.current = true;
-          }
-
-          prevNewIdsRef.current = current;
-
-          // Stock on delivery: the Worker deducts on delivery / puts back on a return. The product list is loaded once,
-          // so reload it when such a change arrives (also one made in another tab or by another admin).
-          const states = new Map<string, string>(
-            sorted.filter((o: any) => isWorkerManaged(o)).map((o: any) => [String(o.id), String(inventoryState(o) || '')])
-          );
-          const before = inventoryStatesRef.current;
-          inventoryStatesRef.current = states;
-          if (before) {
-            const moved = [...states].some(([id, st]) => (st === 'deducted' || st === 'restocked') && before.get(id) !== st);
-            if (moved) refreshProducts?.({ fresh: true }).catch?.(() => {});
-          }
-        },
-        (error: any) => {
-          console.error('Admin orders subscription error:', error);
-          showToast?.('فشل تحميل الطلبات من قاعدة البيانات. راجع Console.', 'error');
-        }
+      // Stock on delivery: the Worker deducts on delivery / puts back on a return. Only the products it changed are
+      // read again (it stamps them in the same commit) — also for a change made in another tab or by another admin.
+      // Only an order ALREADY seen in another state counts (an older order entering the window is not a move).
+      const states = new Map<string, string>(
+        sorted.filter((o: any) => isWorkerManaged(o)).map((o: any) => [String(o.id), String(inventoryState(o) || '')])
       );
-
-      return () => {
-        try {
-          unsub?.();
-        } catch {}
-      };
-    }
-
-    let alive = true;
-    const run = async () => {
-      try {
-        const allOrders = await db.orders.getAll();
-        if (!alive) return;
-
-        const sorted = [...(allOrders || [])].sort((a: any, b: any) => toMillis(b.createdAt) - toMillis(a.createdAt));
-        setOrders(sorted);
-
-        const totalSales = sorted.reduce((sum, o: any) => sum + (Number(o.total) || 0), 0);
-        const totalUsers = JSON.parse(localStorage.getItem('anta_users') || '[]').length;
-
-        setStats({
-          sales: totalSales,
-          orders: sorted.length,
-          users: totalUsers,
-          avg: sorted.length > 0 ? Math.round(totalSales / sorted.length) : 0,
-        });
-
-        const newCount = sorted.filter((o: any) => String(o.status || '').toLowerCase() === 'new').length;
-        setNewOrdersCount(newCount);
-      } catch {}
-    };
-
-    run();
+      const before = inventoryStatesRef.current;
+      inventoryStatesRef.current = new Map([...(before || []), ...states]);
+      if (before) {
+        const moved = [...states].some(([id, st]) => (st === 'deducted' || st === 'restocked') && before.has(id) && before.get(id) !== st);
+        if (moved) refreshProducts?.({ fresh: true, changedOnly: true })?.catch?.(() => {});
+      }
+    }, (error: any) => {
+      console.error('Admin orders subscription error:', error);
+      setOrdersLoading(false);
+      showToast?.('فشل تحميل الطلبات من قاعدة البيانات. راجع Console.', 'error');
+    });
     return () => {
-      alive = false;
+      try { unsub?.(); } catch {}
+    };
+  }, [orderWindow, showToast]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // the orders still "new": the badge and the "new order" toast, live, whatever their age
+  useEffect(() => {
+    let first = true;
+    const unsub = db.orders.subscribeNew((list) => {
+      const newIds = list.filter(isNewOrder).map((o: any) => String(o.id));
+      setNewOrdersLive(newIds.length);
+      const prev = prevNewIdsRef.current;
+      if (initializedRef.current) {
+        if (newIds.some((id) => !prev.has(id))) showToast?.('✅ طلب جديد وصل!', 'success');
+      } else {
+        initializedRef.current = true;
+      }
+      prevNewIdsRef.current = new Set(newIds);
+      if (!first) setStatsTick((n) => n + 1);
+      first = false;
+    }, (error: any) => console.error('Admin new-orders subscription error:', error));
+    return () => {
+      try { unsub?.(); } catch {}
     };
   }, [showToast]);
 
+  // the totals: counted by Firestore (1 read per 1,000 orders), asked again shortly after an order changes
+  useEffect(() => {
+    let alive = true;
+    const timer = setTimeout(async () => {
+      try {
+        const r = await db.orders.stats();
+        if (!alive) return;
+        const totalUsers = JSON.parse(localStorage.getItem('anta_users') || '[]').length;
+        setStats(statsFrom({ count: r.count, sales: r.sales }, totalUsers));
+        setNewOrdersServer(r.newCount);
+      } catch (e) {
+        console.warn('orders: totals not available', e);
+      }
+    }, statsTick === 0 ? 0 : 1500);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [statsTick]);
+
+  // search: by order number / phone / e-mail = an exact query on ALL orders (old ones too), live
+  useEffect(() => {
+    const timer = setTimeout(() => setOrderSearch(orderSearchInput.trim()), 400);
+    return () => clearTimeout(timer);
+  }, [orderSearchInput]);
+  useEffect(() => {
+    if (!orderSearch) {
+      setSearchResults(null);
+      return;
+    }
+    setSearchResults(null);
+    const unsub = db.orders.subscribeSearch(orderSearch, (list) => setSearchResults(list), (error: any) => {
+      console.error('Admin order search error:', error);
+      showToast?.('تعذّر البحث في الطلبات. حاول مرة أخرى.', 'error');
+    });
+    return () => {
+      try { unsub?.(); } catch {}
+    };
+  }, [orderSearch, showToast]);
+
   const handleDeleteProduct = async (id: string) => {
     if (window.confirm(t('confirmDelete') ?? 'Are you sure you want to delete this product?')) {
-      await deleteProduct(id);
+      try {
+        await deleteProduct(id);
+      } catch (e) {
+        // the visitors' list could not be updated first -> the product was NOT deleted (storage.deleteProductEverywhere)
+        console.error(e);
+        showToast('لم يُحذف المنتج: تعذّر تحديث قائمة المنتجات للزبائن. حاول مرة أخرى.', 'error');
+      }
     }
   };
 
@@ -616,7 +645,8 @@ const AdminDashboard: React.FC = () => {
         await deleteDoc(doc(firestoreDb, 'orders', id));
       }
 
-      setOrders(prev => prev.filter(o => o.id !== id));
+      setHiddenOrderIds((prev) => new Set(prev).add(id));
+      setStatsTick((n) => n + 1);
       showToast('تم حذف الطلب نهائياً', 'success');
       
       if (orderDetailsModal.order?.id === id) {
@@ -1247,6 +1277,30 @@ const AdminDashboard: React.FC = () => {
               )}
             </h3>
 
+            {/* search: order number / phone / e-mail = ALL orders (old ones too); a name = the orders loaded below */}
+            <div className="mb-4 flex flex-col sm:flex-row gap-2 sm:items-center">
+              <div className="relative flex-1">
+                <Search size={16} className="absolute top-1/2 -translate-y-1/2 start-3 text-slate-400" />
+                <input
+                  type="search"
+                  data-testid="order-search"
+                  value={orderSearchInput}
+                  onChange={(e) => setOrderSearchInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') setOrderSearch(orderSearchInput.trim()); }}
+                  placeholder="ابحث برقم الطلب أو هاتف الزبون أو بريده (كل الطلبات)، أو بالاسم (الطلبات المعروضة)"
+                  className="w-full ps-9 pe-3 py-2 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-slate-200"
+                />
+              </div>
+              <button type="button" data-testid="order-search-go" onClick={() => setOrderSearch(orderSearchInput.trim())} className="px-3 py-2 rounded-lg border border-slate-200 text-sm font-bold">
+                بحث
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 mb-3" data-testid="orders-window-note">
+              {orderSearch
+                ? (searchResults === null ? 'جارٍ البحث…' : `نتائج البحث: ${orders.length}`)
+                : `يعرض أحدث ${recentOrders.length} طلب (تتحدّث مباشرة)`}
+            </p>
+
             <div className="overflow-x-auto">
               {/* phones: the table keeps a readable width and scrolls sideways (the order number no longer breaks letter by letter) */}
               <table className="w-full min-w-[760px] text-sm text-left rtl:text-right">
@@ -1430,7 +1484,14 @@ const AdminDashboard: React.FC = () => {
                   })}
                 </tbody>
               </table>
-              {orders.length === 0 && <div className="text-center py-10 text-slate-500">لا توجد طلبات بعد.</div>}
+              {orders.length === 0 && !ordersLoading && <div className="text-center py-10 text-slate-500">{orderSearch ? 'لا توجد طلبات مطابقة.' : 'لا توجد طلبات بعد.'}</div>}
+              {!orderSearch && olderExist && orderWindow < MAX_WINDOW && (
+                <div className="flex justify-center pt-4">
+                  <button type="button" data-testid="orders-load-older" onClick={() => setOrderWindow((n) => Math.min(MAX_WINDOW, n + OLDER_PAGE))} className="px-4 py-2 rounded-lg border border-slate-200 text-sm font-bold">
+                    تحميل طلبات أقدم
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -19,9 +19,27 @@ import type { Product } from '../types';
 
 export const CATALOGUE_COLLECTION = 'publicCatalogue';
 export const CATALOGUE_SCHEMA = 1;
-/** stored bytes per part, far under Firestore's 1 MiB document limit (JSON size is an over-estimate of stored size) */
-export const PART_MAX_BYTES = 600_000;
+/** stored bytes per part: split EARLY, at under half of Firestore's 1 MiB document limit (2026-12-24: the 139 real
+ *  products = 488 KB = 46.6 % of 1 MiB; ~3.5 KB per product -> a 2nd part from ~140-145 products). A part can never
+ *  approach the limit: a rebuild re-splits the whole list. */
+export const PART_MAX_BYTES = 500_000;
 export const MAX_PARTS = 20;
+/** all parts are written in ONE transaction: far under Firestore's 10 MiB request limit (~2,280 products at 3.5 KB);
+ *  above it the aggregate is not built and visitors keep the full read (nothing breaks, it only costs more reads) */
+export const MAX_TOTAL_BYTES = 8_000_000;
+/** fields that never go into the public aggregate even if a product document carries them: internal / admin / cost
+ *  data (none exists in the catalogue today; `draftKey` is the import tool's internal key). NOTE: the `products`
+ *  collection itself is readable by everyone (rules), so private data must never be stored on a product at all. */
+export const PRIVATE_FIELD_RE = /^(draftKey|cost|costPrice|purchase|purchasePrice|buyPrice|wholesale|supplier|margin|profit|admin|internal|private|secret|notes?Admin)/i;
+/** the public view of a product: the same object without private / internal top-level fields */
+export function publicProductView<T extends Record<string, any>>(p: T): T {
+  if (!p || typeof p !== 'object') return p;
+  let out: any = null;
+  for (const k of Object.keys(p)) {
+    if (PRIVATE_FIELD_RE.test(k)) { if (!out) out = { ...p }; delete out[k]; }
+  }
+  return (out ?? p) as T;
+}
 /** every product write sets this (ms since epoch) in the same commit */
 export const STAMP_FIELD = 'catUpdatedAtMs';
 /** writes up to 5 minutes before the build are read again (a write racing the build, small clock differences) */
@@ -66,12 +84,15 @@ export function buildCatalogueParts(products: Product[], version: string, maxByt
     if (!p || typeof p.id !== 'string' || !p.id || ids.has(p.id) || !isPlainValue(p)) return null;
     ids.add(p.id);
   }
-  const sorted = [...products].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const sorted = products.map(publicProductView).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const groups: Product[][] = [[]];
   let size = 0;
+  let total = 0;
   for (const p of sorted) {
     const b = utf8Bytes(JSON.stringify(p));
     if (b > maxBytes) return null;
+    total += b;
+    if (total > MAX_TOTAL_BYTES) return null;
     if (size + b > maxBytes && groups[groups.length - 1].length) { groups.push([]); size = 0; }
     groups[groups.length - 1].push(p);
     size += b;
@@ -114,21 +135,58 @@ export function assembleCatalogue(parts: Array<Partial<CataloguePart> & { json?:
 /** the "changed since the build" query bound */
 export const deltaSinceMs = (builtAtMs: number): number => Math.max(0, builtAtMs - DELTA_SLACK_MS);
 
-/** the aggregate with the changed products put over it (same id = replaced, a new id = added); order kept */
-export function mergeChanged(base: Product[], changed: Product[]): Product[] {
+/** the aggregate with the changed products put over it (same id = replaced, a new id = added); order kept. Visitors get
+ *  the public view; the dashboard passes the identity (it edits the full documents) */
+export function mergeChanged(base: Product[], changed: Product[], view: (p: Product) => Product = publicProductView): Product[] {
   if (!changed.length) return base;
-  const byId = new Map(changed.map((p) => [p.id, p]));
+  const byId = new Map(changed.map((p) => [p.id, view(p)]));
   const out = base.map((p) => byId.get(p.id) ?? p);
   const known = new Set(base.map((p) => p.id));
-  for (const p of changed) if (!known.has(p.id)) out.push(p);
+  for (const p of changed) if (!known.has(p.id)) out.push(view(p));
   return out;
 }
 
-/** same product list (id set + plain data)? The dashboard only rewrites the aggregate when it differs */
+/** same product list (id set + plain data, public view)? The dashboard only rewrites the aggregate when it differs */
 export function sameProducts(a: Product[], b: Product[]): boolean {
   if (a.length !== b.length) return false;
-  const m = new Map(a.map((p) => [p.id, JSON.stringify(sortKeys(p))]));
-  return b.every((p) => m.get(p.id) === JSON.stringify(sortKeys(p)));
+  const m = new Map(a.map((p) => [p.id, JSON.stringify(sortKeys(publicProductView(p)))]));
+  return b.every((p) => m.get(p.id) === JSON.stringify(sortKeys(publicProductView(p))));
+}
+
+export type PublishDecision = 'same' | 'newer' | 'write';
+/**
+ * What a publish does, decided INSIDE the transaction from the aggregate as it is stored now (optimistic concurrency,
+ * no clocks involved):
+ *   - baseVersion = the stored build's version seen BEFORE the full list was read (null: there was none; undefined:
+ *     not known -> no guard). storedVersion = the version stored now (part-0's, even if the build is broken).
+ *   - 'newer': another admin tab / device published since this list was read -> never overwritten by this (possibly
+ *     older) list. Safe for visitors: every product write after that build is in the "changed since" query. The
+ *     caller reads again and retries once.
+ *   - 'same' : the stored build already has exactly these products and no product was stamped after it was built
+ *   - 'write': otherwise (also: a broken / missing aggregate is always repaired)
+ * changed (a stock move: the products re-read since the list was last brought up to date): when the stored build is a
+ * different version but the stored build + exactly these products == this list, the two devices agree on everything
+ * else (nothing deleted / changed elsewhere) -> written without reading the full list again.
+ */
+export function decidePublish(cur: AssembledCatalogue | null, storedVersion: string | null, fresh: Product[], baseVersion?: string | null, changed?: Product[]): PublishDecision {
+  if (baseVersion !== undefined && storedVersion !== baseVersion) {
+    if (cur && sameProducts(cur.products, fresh)) return 'same';
+    const agrees = !!cur && !!changed && changed.length > 0 && sameProducts(mergeChanged(cur.products, changed), fresh);
+    if (!agrees) return 'newer';
+  }
+  const newest = fresh.reduce((m, p) => Math.max(m, Number((p as any)[STAMP_FIELD]) || 0), 0);
+  if (cur && sameProducts(cur.products, fresh) && newest <= cur.builtAtMs - DELTA_SLACK_MS) return 'same';
+  return 'write';
+}
+
+/** the part numbers a publish removes: every stored part the new build does not have */
+export function partsToDelete(storedIds: string[], newParts: number): number[] {
+  const out: number[] = [];
+  for (const id of storedIds) {
+    const n = Number((/^part-(\d+)$/.exec(id) || [])[1]);
+    if (Number.isInteger(n) && n >= newParts) out.push(n);
+  }
+  return out.sort((a, b) => a - b);
 }
 function sortKeys(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(sortKeys);

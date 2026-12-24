@@ -84,7 +84,9 @@ test('fonts: the preloads become one script that asks for them on every page EXC
 test('catalogue: asked for when the app starts (not after the first render), taken once, then read normally', () => {
   const app = src('src/App.tsx');
   assert.match(app, /if \(typeof window !== 'undefined'\) \{ firstCatalogue = storageDb\.products\.getAll\(\); firstCatalogue\.catch\(\(\) => \{\}\); \}/);
-  assert.match(app, /const early = fresh \? null : firstCatalogue;\n      if \(!fresh\) firstCatalogue = null;\n      const data = await \(early \?\? \(fresh \? storageDb\.products\.getAllFresh\(\) : storageDb\.products\.getAll\(\)\)\);/);
-  // 2026-12-23: the dashboard's reads are always fresh (the full collection) and rebuild the visitors' aggregate
-  assert.match(app, /if \(fresh && data && data\.length\) void publishPublicCatalogue\(data\);/);
+  assert.match(app, /const early = fresh \? null : firstCatalogue;\n      if \(!fresh\) firstCatalogue = null;\n[^\n]*\n      const baseVersion = fresh \? await readCatalogueVersion\(\) : undefined;\n      const startedAt = Date\.now\(\);\n      const data = await \(early \?\? \(fresh \? storageDb\.products\.getAllFresh\(\) : storageDb\.products\.getAll\(\)\)\);/);
+  // 2026-12-23: the dashboard's reads are always fresh (the full collection) and rebuild the visitors' aggregate;
+  // 2026-12-24: with the aggregate version read BEFORE the full list (never written over a newer build)
+  assert.match(app, /if \(fresh && data && data\.length\) void publishFrom\(adminListRef\.current!\.list, baseVersion, opts\?\.retry \?\? 0\);/);
+  assert.match(app, /return publishPublicCatalogue\(list, \{ baseVersion, changed \}\)/);
 });

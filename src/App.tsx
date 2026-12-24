@@ -18,7 +18,8 @@ import AdminGuard from './components/AdminGuard';
 import { Product, CartItem, ToastMessage, ToastType, Language, User } from './types';
 import { trackPageView, trackEvent } from './services/analytics';
 import { TRANSLATIONS } from './constants';
-import { db as storageDb, publishPublicCatalogue } from './services/storage';
+import { db as storageDb, publishPublicCatalogue, readCatalogueVersion } from './services/storage';
+import { mergeChanged, DELTA_SLACK_MS } from './services/catalogueAggregate';
 import { readStoredCart, browserStorage } from './services/cartStorage';
 import { auth, isFirebaseInitialized } from './services/firebase';
 import { onAuthStateChanged } from 'firebase/auth';
@@ -89,8 +90,9 @@ const ScrollToTop: React.FC = () => {
 // =========================================================
 interface CartContextType {
   products: Product[];
-  /** fresh: DASHBOARD ONLY — the full catalogue (never the aggregate), then the public aggregate rebuilt from it */
-  refreshProducts: (opts?: { fresh?: boolean }) => Promise<void>;
+  /** fresh: DASHBOARD ONLY — the full catalogue (never the aggregate), then the public aggregate rebuilt from it;
+   *  changedOnly (with fresh): only the products written since the last read, merged over the list held (stock moves) */
+  refreshProducts: (opts?: { fresh?: boolean; changedOnly?: boolean; retry?: number }) => Promise<void>;
   addProducts: (newProducts: Product[]) => Promise<void>;
   /** CSV import: creates only NEW ids; existing products are never changed (csvImport.ts) */
   importNewProducts: (newProducts: Product[]) => Promise<{ added: string[]; existing: string[] }>;
@@ -205,22 +207,61 @@ const App: React.FC = () => {
   );
 
   // --- Core Actions (Enterprise Cart Logic) ---
-  const refreshProducts = useCallback(async (opts?: { fresh?: boolean }) => {
+  // DASHBOARD: the full list held (fresh reads only), the aggregate version it is based on (publish guard, see
+  // storage.publishPublicCatalogue), and when it was last brought up to date
+  const adminListRef = useRef<{ list: Product[]; version: string | null | undefined; syncedAt: number } | null>(null);
+  const changedRunRef = useRef({ busy: false, again: false });
+  const refreshRef = useRef<((opts?: { fresh?: boolean; changedOnly?: boolean; retry?: number }) => Promise<void>) | null>(null);
+  // rebuild the visitors' aggregate from a list; another admin session published since it was read -> read again once
+  const publishFrom = useCallback((list: Product[], baseVersion: string | null | undefined, retry: number, changed?: Product[]): Promise<void> => {
+    return publishPublicCatalogue(list, { baseVersion, changed }).then((r) => {
+      const held = adminListRef.current;
+      if ((r.result === 'written' || r.result === 'same') && held && held.list === list) adminListRef.current = { ...held, version: r.version };
+      else if (r.result === 'newer' && retry < 1) void refreshRef.current?.({ fresh: true, retry: retry + 1 });
+    }).catch(() => {});
+  }, []);
+  const refreshProducts = useCallback(async (opts?: { fresh?: boolean; changedOnly?: boolean; retry?: number }) => {
     try {
       const fresh = opts?.fresh === true;
+      const held = adminListRef.current;
+      if (fresh && opts?.changedOnly && held) {
+        // a stock move (delivered / returned): the Worker stamped those products in the same commit -> read only them.
+        // One run at a time (moves arriving meanwhile -> one more run after it), so two runs never race each other.
+        const run = changedRunRef.current;
+        if (run.busy) { run.again = true; return; }
+        run.busy = true;
+        try {
+          const startedAt = Date.now();
+          const changed = await storageDb.products.getChangedFresh(held.syncedAt - DELTA_SLACK_MS);
+          const merged = mergeChanged(held.list, changed, (p) => p);
+          adminListRef.current = { ...held, list: merged, syncedAt: startedAt };
+          setProducts(merged);
+          setCatalogError(false);
+          if (changed.length) await publishFrom(merged, held.version, opts?.retry ?? 0, changed);
+        } finally {
+          run.busy = false;
+          if (run.again) { run.again = false; void refreshRef.current?.({ fresh: true, changedOnly: true }); }
+        }
+        return;
+      }
       const early = fresh ? null : firstCatalogue;
       if (!fresh) firstCatalogue = null;
+      // the aggregate version BEFORE the full read: the publish below never overwrites a newer build
+      const baseVersion = fresh ? await readCatalogueVersion() : undefined;
+      const startedAt = Date.now();
       const data = await (early ?? (fresh ? storageDb.products.getAllFresh() : storageDb.products.getAll()));
       setProducts(data || []);
       setCatalogError(false);
+      if (fresh) adminListRef.current = { list: data || [], version: baseVersion, syncedAt: startedAt };
       // the admin just changed products / stock (or opened the dashboard): visitors' aggregate rebuilt from this list
-      if (fresh && data && data.length) void publishPublicCatalogue(data);
+      if (fresh && data && data.length) void publishFrom(adminListRef.current!.list, baseVersion, opts?.retry ?? 0);
     } catch (e) {
       console.error(e);
       // never replaced by demo products: the visitor is told the catalogue could not be loaded
       setCatalogError(true);
     }
-  }, []);
+  }, [publishFrom]);
+  refreshRef.current = refreshProducts;
 
   const addProducts = useCallback(async (newProducts: Product[]) => {
     try {
