@@ -99,3 +99,32 @@ test('with orderSubmit: the token comes from the widget per attempt and is sent 
   assert.equal(bodies[0].turnstileToken, 'XXXX.DUMMY.TOKEN.XXXX');
   assert.equal(api.resets, 1, 'used token discarded');
 });
+
+test('checkout (2026-12-26): invisible unless Cloudflare needs a click; a click request is reported and kept while waiting', async () => {
+  const api = fakeApi();
+  const seen = [];
+  const c = createTurnstileController({ api, container: {}, siteKey: '1x00000000000000000000AA', now, waitMs: 1000, appearance: 'interaction-only', onStatus: (s) => seen.push(s) });
+  assert.equal(api.opts.appearance, 'interaction-only');
+  assert.equal(api.opts['refresh-expired'], 'auto', 'a token older than 5 min is renewed on its own while the form is filled in');
+  api.opts['before-interactive-callback']();
+  assert.equal(c.status(), 'interactive');
+  const p = c.getToken(); // "confirm order" pressed while the box asks for a click
+  assert.equal(c.status(), 'interactive', 'the hint asking for the click stays');
+  api.opts['after-interactive-callback']();
+  api.issue('after-click');
+  assert.equal(await p, 'after-click');
+  assert.ok(seen.includes('interactive') && seen.at(-1) === 'ready', seen.join(','));
+  // the prize wheel keeps the visible box (no appearance option sent)
+  const w = fakeApi();
+  createTurnstileController({ api: w, container: {}, siteKey: '1x00000000000000000000AA', now });
+  assert.equal('appearance' in w.opts, false);
+});
+
+test('checkout (2026-12-26): the check starts when the checkout opens, not at the payment step', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../../src/pages/Checkout.tsx', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(src, /const turnstile = useTurnstile\(TURNSTILE_SITE_KEY, googleReady, isAR \? 'ar' : 'en', 'interaction-only'\);/);
+  const box = src.indexOf('data-testid="turnstile" data-status');
+  assert.ok(box > 0 && box > src.indexOf('{step === 3 && (') && box < src.indexOf('{/* Order Summary Sidebar */}'), 'container outside the step blocks');
+  assert.doesNotMatch(src, /turnstile-passed/, 'no extra "check passed" message');
+});

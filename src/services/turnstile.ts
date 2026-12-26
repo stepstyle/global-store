@@ -13,7 +13,10 @@ export const TOKEN_MAX_AGE_MS = 280_000;
 export const TOKEN_WAIT_MS = 30_000;
 export const SCRIPT_TIMEOUT_MS = 15_000;
 
-export type TurnstileStatus = 'idle' | 'loading' | 'ready' | 'waiting' | 'expired' | 'error' | 'disabled';
+// 'interactive': Cloudflare asks THIS visitor to tick the box (rare; the widget is visible only then)
+export type TurnstileStatus = 'idle' | 'loading' | 'ready' | 'waiting' | 'interactive' | 'expired' | 'error' | 'disabled';
+/** 'always' = the visible box (prize wheel); 'interaction-only' = invisible unless Cloudflare needs a click (checkout) */
+export type TurnstileAppearance = 'always' | 'interaction-only';
 
 export type TurnstileRenderOptions = {
   sitekey: string;
@@ -22,6 +25,9 @@ export type TurnstileRenderOptions = {
   'expired-callback': () => void;
   'error-callback': (code?: string) => boolean | void;
   'timeout-callback': () => void;
+  'before-interactive-callback'?: () => void;
+  'after-interactive-callback'?: () => void;
+  appearance?: TurnstileAppearance;
   'refresh-expired'?: 'auto' | 'manual' | 'never';
   retry?: 'auto' | 'never';
   language?: string;
@@ -82,6 +88,7 @@ export function createTurnstileController(opts: {
   now?: () => number;
   waitMs?: number;
   language?: string;
+  appearance?: TurnstileAppearance;
   onStatus?: (s: TurnstileStatus) => void;
 }): TurnstileController {
   const { api, container, siteKey } = opts;
@@ -100,6 +107,7 @@ export function createTurnstileController(opts: {
       sitekey: siteKey,
       action: 'checkout',
       language: opts.language,
+      ...(opts.appearance ? { appearance: opts.appearance } : {}),
       'refresh-expired': 'auto',
       retry: 'auto',
       callback: (t: string) => {
@@ -109,6 +117,8 @@ export function createTurnstileController(opts: {
         setStatus('ready');
         if (waiters.length) flush(take());
       },
+      'before-interactive-callback': () => { if (token === null) setStatus('interactive'); },
+      'after-interactive-callback': () => { if (status === 'interactive') setStatus(waiters.length ? 'waiting' : 'loading'); },
       'expired-callback': () => { token = null; setStatus('expired'); },
       'timeout-callback': () => { token = null; setStatus('expired'); },
       'error-callback': () => { token = null; setStatus('error'); flush(null); return true; },
@@ -134,7 +144,7 @@ export function createTurnstileController(opts: {
       if (fresh()) return Promise.resolve(take());
       // stale / none yet: ask the widget for a new one and wait (bounded)
       if (token !== null) { token = null; try { api.reset(id); } catch {} }
-      setStatus('waiting');
+      if (status !== 'interactive') setStatus('waiting'); // the box asking for a click stays explained
       return new Promise<string | null>((resolve) => {
         const timer = setTimeout(() => { waiters = waiters.filter((w) => w !== done); resolve(null); }, waitMs);
         const done = (t: string | null) => { clearTimeout(timer); resolve(t); };

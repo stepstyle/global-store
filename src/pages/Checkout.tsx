@@ -249,9 +249,13 @@ const Checkout: React.FC = () => {
   const [googleUid, setGoogleUid] = useState<string | null>(() => currentGoogleUid());
   useEffect(() => { setGoogleUid(currentGoogleUid()); }, [user?.id]);
   const googleReady = !GOOGLE_GATE || !!googleUid;
-  // Turnstile widget on the payment step — with the Google rule only AFTER the sign-in; a FRESH single-use token is
-  // asked before every send (orderSubmit)
-  const turnstile = useTurnstile(TURNSTILE_SITE_KEY, step === 3 && googleReady, isAR ? 'ar' : 'en');
+  // Turnstile — 2026-12-26 (owner: customers got bored waiting for the check at the payment step): it now runs
+  // INVISIBLY from the moment the checkout opens (with the Google rule only AFTER the sign-in), while the customer
+  // fills in the form, so the token is ready by "confirm order". The box appears only if Cloudflare really needs a
+  // click. The protection is unchanged: a FRESH single-use token is asked before every send (orderSubmit) and the
+  // Worker still verifies it (TURNSTILE_MODE=enforce).
+  const turnstile = useTurnstile(TURNSTILE_SITE_KEY, googleReady, isAR ? 'ar' : 'en', 'interaction-only');
+  const TURNSTILE_CLICK_MSG = () => (isAR ? 'لم يُرسل الطلب بعد: اضغط على مربع التحقق الأمني الظاهر أسفل الصفحة، ثم اضغط «تأكيد الطلب».' : 'The order is not sent yet: tick the security check box shown below, then press "Confirm order".');
   // prize wheel (VITE_WHEEL_MODE=test only): the account's won prizes come from the Worker (never from this browser
   // alone); the one used is sent with the SIGNED-IN order ONLY when it applies, and the Worker re-checks everything.
   // Not signed in yet: the result of the spin made WITHOUT an account (this browser's ticket) is SHOWN, never sent —
@@ -298,6 +302,10 @@ const Checkout: React.FC = () => {
   const [googleIssue, setGoogleIssue] = useState<GoogleOutcome | null>(null);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [resumeNotice, setResumeNotice] = useState('');
+  useEffect(() => {
+    if (turnstile.status === 'ready') setSubmitBlocked((m) => (m === TURNSTILE_CLICK_MSG() ? '' : m));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [turnstile.status]);
   const turnstileTokenRef = useRef(turnstile.getToken);
   turnstileTokenRef.current = turnstile.getToken;
   const workerOpts = useMemo<SubmitOptions>(
@@ -936,6 +944,13 @@ const Checkout: React.FC = () => {
       setSubmitBlocked(tr('تعذّر تحميل التحقق الأمني، فلم يُرسل الطلب. حدّث الصفحة ثم أعد المحاولة.', 'The security check is unavailable, so the order was not sent. Refresh the page and try again.'));
       return;
     }
+    // Cloudflare asks THIS visitor to tick the box (rare): nothing is sent (no 30 s wait for a token that needs a click);
+    // the box is brought into view; once ticked, the hint goes away and "confirm order" sends at once
+    if (turnstile.enabled && turnstile.status === 'interactive') {
+      setSubmitBlocked(TURNSTILE_CLICK_MSG());
+      try { document.querySelector('[data-testid="turnstile"]')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch {}
+      return;
+    }
 
     // the prize travels with THIS attempt only when it applies AND belongs to the signed-in account (a result made
     // before signing in is never sent; the Worker re-checks owner, status, minimum, prices)
@@ -1531,22 +1546,11 @@ const Checkout: React.FC = () => {
                   </div>
                 )}
 
-                {/* Cloudflare Turnstile (only when a site key is configured) */}
-                {turnstile.enabled && (
-                  <div className="mt-8" data-testid="turnstile">
-                    <div ref={turnstile.containerRef} />
-                    {turnstile.status === 'error' && (
-                      <p className="mt-2 text-xs font-bold text-red-600" role="alert">
-                        {tr('تعذّر تحميل التحقق الأمني. تحقّق من الاتصال ثم حدّث الصفحة. لن يُرسل الطلب بدونه.', 'The security check could not load. Check your connection and refresh the page. The order cannot be sent without it.')}
-                      </p>
-                    )}
-                    {/* the security check passing is NOT the order being sent: say which one happened */}
-                    {turnstile.status === 'ready' && !isProcessing && !submitResult && (
-                      <p className="mt-2 text-xs font-bold text-emerald-700" role="status" data-testid="turnstile-passed">
-                        {tr('✓ اكتمل التحقق الأمني. لم يُرسل الطلب بعد — اضغط «تأكيد الطلب» لإرساله.', '✓ Security check passed. The order is not sent yet — press "Confirm order" to send it.')}
-                      </p>
-                    )}
-                  </div>
+                {/* Turnstile error (the invisible check itself runs below the steps, from the moment the page opens) */}
+                {turnstile.enabled && turnstile.status === 'error' && (
+                  <p className="mt-8 text-xs font-bold text-red-600" role="alert" data-testid="turnstile-error">
+                    {tr('تعذّر تحميل التحقق الأمني. تحقّق من الاتصال ثم حدّث الصفحة. لن يُرسل الطلب بدونه.', 'The security check could not load. Check your connection and refresh the page. The order cannot be sent without it.')}
+                  </p>
                 )}
                 {isProcessing && (
                   <p className="mt-6 rounded-2xl border border-sky-100 bg-sky-50 p-3 text-sm font-bold text-sky-900" role="status" data-testid="checkout-sending">
@@ -1688,6 +1692,19 @@ const Checkout: React.FC = () => {
                     {confirmLabel}
                   </Button>
                 </div>
+              </div>
+            )}
+
+            {/* Cloudflare Turnstile — on the page in EVERY step (so it runs while the customer fills in the form) and
+                invisible: it takes no space unless Cloudflare needs a click, then the box shows here with a hint */}
+            {turnstile.enabled && (
+              <div data-testid="turnstile" data-status={turnstile.status}>
+                <div ref={turnstile.containerRef} className="flex justify-center" />
+                {turnstile.status === 'interactive' && (
+                  <p className="mt-2 text-center text-xs font-bold text-ink-700" role="status" data-testid="turnstile-interactive">
+                    {tr('اضغط على المربع أعلاه لإتمام التحقق الأمني (مرة واحدة فقط).', 'Tick the box above to finish the security check (once only).')}
+                  </p>
+                )}
               </div>
             )}
           </div>
