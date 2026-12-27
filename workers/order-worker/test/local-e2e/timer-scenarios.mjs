@@ -87,7 +87,7 @@ export async function runTimerScenarios(ctx) {
     return t.evaluate('window.__confirmed');
   };
 
-  // ---------------------------------------------------------------- TIMER_PREVIEW=1: the three product-page looks (screenshots only)
+  // ---------------------------------------------------------------- TIMER_PREVIEW=1: the product-page timer look (screenshots only)
   if (process.env.TIMER_PREVIEW) {
     const admin0 = await ctx.openTab();
     await prep(admin0, DESKTOP);
@@ -103,11 +103,11 @@ export async function runTimerScenarios(ctx) {
       if (ua) await t.send('Emulation.setUserAgentOverride', { userAgent: ua });
       // a still picture: the 0.28 s digit slide is frozen so no digit is caught half-way (the page itself is unchanged)
       await t.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
-      for (const d of ['a', 'b', 'c']) {
+      for (const d of ['final']) {
         await t.navigate(`${ctx.base}/?nocart=1&r=${Date.now()}#/`);
-        await t.evaluate(`localStorage.setItem('offerTimerDesign', '${d}'); localStorage.setItem('cookie_consent_v1', 'rejected'); true`);
+        await t.evaluate(`localStorage.setItem('cookie_consent_v1', 'rejected'); true`);
         await visit(t, '/product/sc-bag');
-        await t.waitFor(`document.querySelector('[data-testid=offer-timer]')?.dataset.design === '${d}'`, 15_000, `design ${d}`);
+        await t.waitFor(`!!document.querySelector('[data-testid=offer-timer]')`, 15_000, 'timer');
         await t.evaluate(`document.querySelector('[data-testid=wheel-popup] button[aria-label="إغلاق"]')?.click(); document.querySelector('[data-testid=cookie-bar] button')?.click(); true`);
         await sleep(400);
         // the price at the top of the screen: is the add-to-cart button still on the first screen?
@@ -116,13 +116,18 @@ export async function runTimerScenarios(ctx) {
           const add = [...document.querySelectorAll('button')].find((b) => /أضف للسلة/.test(b.textContent) && !b.closest('[data-testid=product-buy-bar]')).getBoundingClientRect();
           return { h: Math.round(tm.height), w: Math.round(tm.width), addBottom: Math.round(add.bottom), vh: innerHeight, overflow: document.documentElement.scrollWidth - innerWidth }; })()`);
         console.log(`[preview] ${vname} design ${d}: timer ${M.w}x${M.h}px, add-to-cart bottom ${M.addBottom}/${M.vh}px, overflow ${M.overflow}px`);
+        // digit order on screen, left to right (must read hh : mm : ss like a clock)
+        const O = await t.evaluate(`(() => { const box = document.querySelector('[data-testid=offer-timer-left]');
+          const parts = [...box.querySelectorAll('.pot-tick')].map((e) => ({ v: e.textContent, x: Math.round(e.getBoundingClientRect().left) })).sort((a, b) => a.x - b.x).map((p) => p.v);
+          return { dirAttr: box.getAttribute('dir'), dir: getComputedStyle(box).direction, order: parts.join(':'), left: document.querySelector('[data-testid=offer-timer]').dataset.left }; })()`);
+        console.log(`[preview] ${vname} digit order ${JSON.stringify(O)}`);
         await sleep(1300);
         await shot(t, `design-${d}-${vname}`);
       }
       await t.close();
     }
     await admin0.close();
-    return [{ id: 'PREVIEW', name: 'three designs captured', ok: true }];
+    return [{ id: 'PREVIEW', name: 'timer look captured', ok: true }];
   }
 
   const before = await ctx.dumpAll();
