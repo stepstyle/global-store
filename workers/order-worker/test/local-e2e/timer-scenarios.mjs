@@ -268,7 +268,7 @@ export async function runTimerScenarios(ctx) {
   });
 
   // ---------------------------------------------------------------- TM11 phone layout
-  await check('TM11', 'phone layout: in the page flow, overlaps no image / button / link, not the cookie bar, no overflow; not on the product page', async () => {
+  await check('TM11', 'phone layout: in the page flow, overlaps no image / button / link, not the cookie bar, no overflow; on the product page only under a real discount, between the price and the add-to-cart button', async () => {
     const LAYOUT = `(() => {
       const t = ${TIMER};
       if (!t) return { missing: true };
@@ -298,17 +298,49 @@ export async function runTimerScenarios(ctx) {
         await shot(visitor, 'phone-07-timer-with-cookie-bar');
       }
     }
-    // the product page: no strip at all; the mobile buy bar is there and clickable
-    const pid = 'sc-bag'; // a seeded showcase product on offer (store-scenarios SHOWCASE)
-    must(pid, 'no product link');
-    await visit(visitor, `/product/${encodeURIComponent(pid)}`);
-    await visitor.waitFor(`!!document.querySelector('[data-testid=product-buy-bar-add]')`, 20_000, 'buy bar');
-    await sleep(1500);
-    must(!(await visitor.evaluate(`!!${TIMER}`)), 'timer on the product page');
-    const top = await visitor.evaluate(`(() => { const b = document.querySelector('[data-testid=product-buy-bar-add]').getBoundingClientRect(); const e = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!e && !!e.closest('[data-testid=product-buy-bar]'); })()`);
-    must(top, 'buy button covered');
-    await shot(visitor, 'phone-08-product-no-timer');
+    // the product page: the strip only under a REAL discount, right below the price block and above the add-to-cart
+    // button; the mobile buy bar stays clickable; ONE plain GET of the timer document per page load
+    for (const [t, tag] of [[visitor, 'phone'], [device2, 'desktop']]) {
+      await visit(t, `/product/sc-bag`); // a seeded showcase product on offer (store-scenarios SHOWCASE: 18 instead of 24)
+      await t.waitFor(`!!document.querySelector('[data-testid=product-price-block]')`, 20_000, `${tag}: product page`);
+      await t.waitFor(`!!${TIMER}`, 15_000, `${tag}: timer on the discounted product`);
+      await t.evaluate(`${TIMER}.scrollIntoView({ block: 'center' }); true`);
+      await sleep(400);
+      const P = await t.evaluate(`(() => {
+        const tm = ${TIMER}, pb = document.querySelector('[data-testid=product-price-block]');
+        const add = [...document.querySelectorAll('main button, button')].find((b) => /أضف للسلة|Add to Cart/.test(b.textContent) && !b.closest('[data-testid=product-buy-bar]'));
+        const r = tm.getBoundingClientRect(), p = pb.getBoundingClientRect(), a = add ? add.getBoundingClientRect() : null;
+        const hits = [...document.querySelectorAll('img, button, a, input')].filter((e) => !tm.contains(e) && getComputedStyle(e).visibility !== 'hidden' && !e.closest('[data-testid=product-buy-bar]')).map((e) => ({ e, q: e.getBoundingClientRect() }))
+          .filter(({ q }) => q.width > 2 && q.height > 2 && Math.min(r.right, q.right) - Math.max(r.left, q.left) > 1 && Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top) > 1).map(({ e }) => e.tagName);
+        const fixedUp = []; for (let e = tm; e && e !== document.body; e = e.parentElement) { const s = getComputedStyle(e).position; if (s === 'fixed' || s === 'sticky') fixedUp.push(e.tagName); }
+        return { afterPrice: r.top >= p.bottom - 1, beforeAdd: !!a && r.bottom <= a.top + 1, gapPrice: Math.round(r.top - p.bottom), gapAdd: a ? Math.round(a.top - r.bottom) : null,
+          domOrder: !!(pb.compareDocumentPosition(tm) & Node.DOCUMENT_POSITION_FOLLOWING) && !!add && !!(tm.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING),
+          hits, fixedUp, overflow: Math.max(0, document.documentElement.scrollWidth - innerWidth), w: Math.round(r.width), h: Math.round(r.height), vw: innerWidth,
+          price: document.querySelector('[data-testid=product-price]')?.textContent.trim(), orig: document.querySelector('[data-testid=product-original-price]')?.textContent.trim(),
+          gets: performance.getEntriesByType('resource').filter((e) => /siteSettings\\/offerTimer/.test(e.name)).length };
+      })()`);
+      must(P.afterPrice && P.beforeAdd && P.domOrder, `${tag}: not between the price and the add-to-cart button ${JSON.stringify(P)}`);
+      must(!P.hits.length && !P.fixedUp.length && P.overflow <= 1 && P.w <= P.vw && P.h < 140, `${tag}: layout ${JSON.stringify(P)}`);
+      must(/18/.test(P.price) && /24/.test(P.orig), `${tag}: price changed ${P.price} / ${P.orig}`);
+      must(P.gets <= 1, `${tag}: ${P.gets} plain reads of the timer document on one page load`);
+      if (tag === 'phone') {
+        const top = await t.evaluate(`(() => { const b = document.querySelector('[data-testid=product-buy-bar-add]').getBoundingClientRect(); const e = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!e && !!e.closest('[data-testid=product-buy-bar]'); })()`);
+        must(top, 'buy button covered');
+      }
+      await shot(t, `${tag}-08-product-discount-timer`);
+      // a product WITHOUT a discount: no strip
+      await visit(t, `/product/sc-geometry`);
+      await t.waitFor(`!!document.querySelector('[data-testid=product-price-block]')`, 20_000, `${tag}: product without discount`);
+      await sleep(1500);
+      must(!(await t.evaluate(`!!${TIMER}`)), `${tag}: timer on a product without a discount`);
+      must(!(await t.evaluate(`!!document.querySelector('[data-testid=product-original-price]')`)), `${tag}: sc-geometry shows a discount`);
+      if (tag === 'phone') await shot(t, 'phone-08b-product-no-discount-no-timer');
+    }
   });
+
+  // ---------------------------------------------------------------- TM15 product page in Instagram / Facebook, live switch off
+  const IG_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 337.0.0.0.0 (iPhone14,5; iOS 17_5; ar_JO; ar; scale=3.00; 1170x2532; 0)';
+  const FB_UA = 'Mozilla/5.0 (Linux; Android 14; SM-A546E Build/UP1A.231005.007; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/125.0.6422.165 Mobile Safari/537.36 [FB_IAB/FB4A;FBAV/470.0.0.40.79;]';
 
   // ---------------------------------------------------------------- TM12 English
   await check('TM12', 'English: the same periodic wording, no "ends" claim', async () => {
@@ -345,6 +377,35 @@ export async function runTimerScenarios(ctx) {
       await t.evaluate(`${TIMER}.scrollIntoView({ block: 'center' }); true`);
       await shot(t, 'phone-09-wrong-clock-corrected');
     } finally { await t.close(); }
+  });
+
+  await check('TM15', 'product page in Instagram (iPhone) and Facebook (Android) in-app browsers: strip under the price; admin switch OFF removes it LIVE', async () => {
+    const tabs = [];
+    try {
+      for (const [ua, tag] of [[IG_UA, 'instagram'], [FB_UA, 'facebook']]) {
+        const t = await ctx.openTab2();
+        tabs.push(t);
+        await prep(t, PHONE);
+        await t.send('Emulation.setUserAgentOverride', { userAgent: ua });
+        await visit(t, '/product/sc-bag');
+        must((await t.evaluate('navigator.userAgent')).includes(tag === 'instagram' ? 'Instagram' : 'FB_IAB'), `${tag}: UA not applied`);
+        await t.waitFor(`!!${TIMER}`, 15_000, `${tag}: timer on the discounted product`);
+        const ok = await t.evaluate(`(() => { const r = ${TIMER}.getBoundingClientRect(), p = document.querySelector('[data-testid=product-price-block]').getBoundingClientRect(); return r.top >= p.bottom - 1 && r.width <= innerWidth && document.documentElement.scrollWidth - innerWidth <= 1; })()`);
+        must(ok, `${tag}: placement / overflow`);
+        await t.evaluate(`${TIMER}.scrollIntoView({ block: 'center' }); window.__noReload = 1; true`);
+        await shot(t, `phone-10-product-${tag}`);
+      }
+      const confirmed = await toggleTo(admin, false);
+      must(confirmed === 0, 'a confirmation was asked to switch off');
+      for (const t of tabs) await t.waitFor(`!${TIMER}`, 15_000, 'product page: strip gone without reload');
+      for (const t of tabs) {
+        must((await t.evaluate('window.__noReload')) === 1, 'a product page was reloaded');
+        must(/18/.test(await t.evaluate(`document.querySelector('[data-testid=product-price]').textContent`)), 'price changed after switch off');
+        const e = await errs(t); must(!e.length, `page errors: ${e.join(' | ')}`);
+      }
+      await shot(tabs[0], 'phone-11-product-timer-off');
+      must((await timerDoc())?.enabled === false, 'document not off');
+    } finally { for (const t of tabs) await t.close().catch(() => {}); }
   });
 
   // ---------------------------------------------------------------- TM13 nothing else changed

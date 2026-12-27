@@ -23,6 +23,7 @@ import { StarsRow } from '../components/reviews/ReviewParts';
 import { metaEvents } from '../services/tracking';
 import { cloudinaryTransform } from '../components/LazyImage';
 import { deliveryFeeLine } from '../services/deliveryFee';
+import OfferTimerBanner from '../components/OfferTimerBanner';
 // the reviews tab (form, list, admin moderation) is loaded only when it is opened: nothing added to the first paint
 const ProductReviews = React.lazy(() => import('../components/reviews/ProductReviews'));
 
@@ -660,6 +661,9 @@ const ProductDetails: React.FC = () => {
                     </span>
                   )}
                 </div>
+                {/* the shared offers timer (one state for the whole site, same 12 h cycle): only under a REAL discount,
+                    hidden while the dashboard switch is off; changes no price */}
+                {pdSale.onSale && <OfferTimerBanner className="-mt-2 mb-6" />}
                 <div className="flex flex-col sm:flex-row gap-4">
                   <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-2xl p-1.5 w-full sm:w-36 shadow-inner">
                     <button onClick={decQty} className="p-3 text-slate-600 hover:bg-white rounded-xl transition-all shadow-sm" disabled={qty <= 1}><Minus size={20} /></button>
