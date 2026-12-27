@@ -23,7 +23,12 @@ import { StarsRow } from '../components/reviews/ReviewParts';
 import { metaEvents } from '../services/tracking';
 import { cloudinaryTransform } from '../components/LazyImage';
 import { deliveryFeeLine } from '../services/deliveryFee';
-import OfferTimerBanner from '../components/OfferTimerBanner';
+import ProductOfferTimer, { type OfferTimerDesign } from '../components/ProductOfferTimer';
+// PREVIEW ONLY (local dev server): localStorage 'offerTimerDesign' = a | b | c picks the look; removed once chosen
+const TIMER_DESIGN: OfferTimerDesign = (() => {
+  if (!import.meta.env.DEV) return 'a';
+  try { const v = localStorage.getItem('offerTimerDesign'); return v === 'b' || v === 'c' ? v : 'a'; } catch { return 'a'; }
+})();
 // the reviews tab (form, list, admin moderation) is loaded only when it is opened: nothing added to the first paint
 const ProductReviews = React.lazy(() => import('../components/reviews/ProductReviews'));
 
@@ -663,7 +668,7 @@ const ProductDetails: React.FC = () => {
                 </div>
                 {/* the shared offers timer (one state for the whole site, same 12 h cycle): only under a REAL discount,
                     hidden while the dashboard switch is off; changes no price */}
-                {pdSale.onSale && <OfferTimerBanner className="-mt-2 mb-6" />}
+                {pdSale.onSale && <ProductOfferTimer design={TIMER_DESIGN} className="-mt-2 mb-6" />}
                 <div className="flex flex-col sm:flex-row gap-4">
                   <div className="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-2xl p-1.5 w-full sm:w-36 shadow-inner">
                     <button onClick={decQty} className="p-3 text-slate-600 hover:bg-white rounded-xl transition-all shadow-sm" disabled={qty <= 1}><Minus size={20} /></button>

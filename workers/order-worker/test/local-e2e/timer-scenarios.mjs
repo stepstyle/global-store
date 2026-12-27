@@ -87,6 +87,44 @@ export async function runTimerScenarios(ctx) {
     return t.evaluate('window.__confirmed');
   };
 
+  // ---------------------------------------------------------------- TIMER_PREVIEW=1: the three product-page looks (screenshots only)
+  if (process.env.TIMER_PREVIEW) {
+    const admin0 = await ctx.openTab();
+    await prep(admin0, DESKTOP);
+    await signIn(admin0, ctx.admin.email, ctx.admin.password);
+    await openAdminOrders(admin0);
+    await admin0.waitFor(`!!document.querySelector('[data-testid=admin-offer-timer]')`, 20_000, 'switch card');
+    await toggleTo(admin0, true);
+    const IGUA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 337.0.0.0.0 (iPhone12,8; iOS 17_5; ar_JO; ar; scale=2.00; 750x1334; 0)';
+    const views = [['phone', PHONE, null], ['small-phone-instagram', { width: 320, height: 640, deviceScaleFactor: 2, mobile: true }, IGUA], ['desktop', DESKTOP, null]];
+    for (const [vname, vp, ua] of views) {
+      const t = await ctx.openTab2();
+      await prep(t, vp);
+      if (ua) await t.send('Emulation.setUserAgentOverride', { userAgent: ua });
+      // a still picture: the 0.28 s digit slide is frozen so no digit is caught half-way (the page itself is unchanged)
+      await t.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+      for (const d of ['a', 'b', 'c']) {
+        await t.navigate(`${ctx.base}/?nocart=1&r=${Date.now()}#/`);
+        await t.evaluate(`localStorage.setItem('offerTimerDesign', '${d}'); localStorage.setItem('cookie_consent_v1', 'rejected'); true`);
+        await visit(t, '/product/sc-bag');
+        await t.waitFor(`document.querySelector('[data-testid=offer-timer]')?.dataset.design === '${d}'`, 15_000, `design ${d}`);
+        await t.evaluate(`document.querySelector('[data-testid=wheel-popup] button[aria-label="إغلاق"]')?.click(); document.querySelector('[data-testid=cookie-bar] button')?.click(); true`);
+        await sleep(400);
+        // the price at the top of the screen: is the add-to-cart button still on the first screen?
+        const M = await t.evaluate(`(() => { const pb = document.querySelector('[data-testid=product-price-block]'); scrollTo(0, pb.getBoundingClientRect().top + scrollY - ${vp.mobile ? 160 : 190});
+          const tm = document.querySelector('[data-testid=offer-timer]').getBoundingClientRect();
+          const add = [...document.querySelectorAll('button')].find((b) => /أضف للسلة/.test(b.textContent) && !b.closest('[data-testid=product-buy-bar]')).getBoundingClientRect();
+          return { h: Math.round(tm.height), w: Math.round(tm.width), addBottom: Math.round(add.bottom), vh: innerHeight, overflow: document.documentElement.scrollWidth - innerWidth }; })()`);
+        console.log(`[preview] ${vname} design ${d}: timer ${M.w}x${M.h}px, add-to-cart bottom ${M.addBottom}/${M.vh}px, overflow ${M.overflow}px`);
+        await sleep(1300);
+        await shot(t, `design-${d}-${vname}`);
+      }
+      await t.close();
+    }
+    await admin0.close();
+    return [{ id: 'PREVIEW', name: 'three designs captured', ok: true }];
+  }
+
   const before = await ctx.dumpAll();
   const admin = await ctx.openTab();
   const visitor = await ctx.openTab();

@@ -78,7 +78,7 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   // fallback only: while the live listener is not working
   window.setInterval(() => { if (listeners.size && !live) void restRead(true).then(() => { if (listeners.size) startLive(); }); }, REFRESH_MS);
 }
-function useOfferTimer(): OfferTimerState {
+export function useOfferTimer(): OfferTimerState {
   const [s, setS] = useState<OfferTimerState>(current ?? TIMER_OFF);
   useEffect(() => {
     listeners.add(setS);

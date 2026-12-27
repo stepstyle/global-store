@@ -132,3 +132,9 @@ input:focus, select:focus, textarea:focus {
 @media (prefers-reduced-motion: reduce) { .img-shimmer::after { animation: none; } }
 /* a placeholder whose photo is not requested yet (below the fold): still, no layer, no animation (LazyImage) */
 .img-shimmer.img-shimmer-idle::after { animation: none; display: none; }
+
+/* Product-page offer timer (components/ProductOfferTimer): the digit that changed slides in softly (transform + opacity
+   only, 0.28 s); nothing moves with "reduce motion". */
+@keyframes pot-tick { 0% { opacity: .25; transform: translateY(-35%); } 100% { opacity: 1; transform: none; } }
+.pot-tick { display: inline-block; animation: pot-tick .28s cubic-bezier(.2,.8,.2,1) both; }
+@media (prefers-reduced-motion: reduce) { .pot-tick { animation: none; } }
