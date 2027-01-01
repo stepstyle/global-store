@@ -109,14 +109,22 @@ test('product page: a fixed buy bar (price + «أضف للسلة») on phones; t
   assert.match(p, /\{!isCartOpen && !showNotifyModal && <MobileBuyBar/, 'never over the cart drawer (its checkout button) or the notify dialog');
   assert.match(p, /lg:hidden fixed inset-x-0 bottom-0 z-\[45\]/, 'below every dialog layer (drawer 60, quick view 70, dialogs 50)');
   const css = src('src/index.css');
-  const block = css.slice(css.indexOf('@media (max-width: 1023.98px) {\n  html[data-product-bar]'));
-  assert.match(block, /html\[data-product-bar\] \[data-testid="cookie-bar"\] \{ bottom: 4\.75rem; \}/);
-  assert.equal(css.indexOf('html[data-product-bar]') > css.indexOf('@media (max-width: 767.98px) {\n  html[data-cookie-bar] [data-testid="assistant-open"] { bottom: 5.25rem; }\n}'), true, 'not nested in the phone block');
+  // the first cookie ask is IN the page (never floats); reopened from the footer it docks ABOVE the buy bar
+  const block = css.slice(css.indexOf('@media (max-width: 1023.98px) {'));
+  assert.match(block, /html\[data-product-bar\] \[data-testid="cookie-bar"\]\[data-placement="docked"\] \{ bottom: 4\.75rem; \}/);
+  assert.match(block, /html\[data-product-bar\] \[data-testid="assistant-open"\] \{ bottom: 5\.5rem; \}/, 'assistant above the buy bar');
+  const cb = src('src/components/CookieBanner.tsx');
+  assert.match(cb, /: 'relative z-\[40\] px-3 pt-3 pointer-events-none md:px-6 lg:mx-auto lg:max-w-3xl',/, 'first ask: in the page on every screen');
+  assert.match(cb, /data-placement=\{reopened \? 'docked' : 'in-page'\}/);
+  // the buy bar hides while the page's own options / quantity / «أضف للسلة» are on screen (never over the colours)
+  assert.match(p, /away=\{buySectionOnScreen\}/);
 });
 
 test('cookie bar: asked at once, same two choices; tracking still loads ONLY on «موافق»', () => {
   const c = src('src/components/CookieBanner.tsx');
-  assert.match(c, /setTimeout\(\(\) => setShow\(true\), 0\)/);
+  // asked at once: part of the FIRST render when no choice is saved (never inserted later = no layout shift)
+  assert.match(c, /useState\(\(\) => \{ const c = safeStorage\.get\(COOKIE_KEY\); return c !== 'accepted' && c !== 'declined'; \}\)/);
+  assert.doesNotMatch(c, /setShow\(true\), 0\)/);
   assert.match(c, /data-testid="cookie-bar"/);
   assert.match(c, /if \(choice === 'accepted'\) loadTracking\(\);/);
   assert.equal((c.match(/loadTracking\(\)/g) || []).length >= 1, true);

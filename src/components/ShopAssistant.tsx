@@ -99,7 +99,8 @@ const ShopAssistant: React.FC = () => {
   useEffect(() => {
     if (open) return;
     let frame = 0;
-    const INTERACTIVE = 'button, a, input, select, textarea, [role="button"], label';
+    // a product card counts too (its photo, price, buy button): the launcher never sits on a product
+    const INTERACTIVE = '[data-product-id], button, a, input, select, textarea, [role="button"], label';
     const check = () => {
       frame = 0;
       const el = launcherRef.current;

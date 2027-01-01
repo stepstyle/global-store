@@ -21,7 +21,7 @@ import { earlyProduct, samePlainData } from '../services/productEarly';
 import { isPublicVerified } from '../services/verifiedReviews';
 import { StarsRow } from '../components/reviews/ReviewParts';
 import { metaEvents } from '../services/tracking';
-import { cloudinaryTransform } from '../components/LazyImage';
+import { cloudinaryTransform, cloudinarySquare } from '../components/LazyImage';
 import { deliveryFeeLine } from '../services/deliveryFee';
 import ProductOfferTimer from '../components/ProductOfferTimer';
 // the reviews tab (form, list, admin moderation) is loaded only when it is opened: nothing added to the first paint
@@ -134,12 +134,14 @@ const renderRichText = (raw: string) => {
 // the main photo: a Cloudinary copy RESIZED to the screen (srcset) instead of the full original (up to 1000 px and
 // 60–135 KB for a ~350 px box on a phone). A resized copy that fails -> the original once -> "unavailable".
 const MAIN_WIDTHS = [480, 720, 960, 1200];
-const StableProductImage = ({ src, alt, className = '', style }: { src: string; alt: string; className?: string; style?: React.CSSProperties }) => {
+// square='pad': the photo's empty margin trimmed and the product centred on a white square (resized copy only)
+const StableProductImage = ({ src, alt, className = '', style, square }: { src: string; alt: string; className?: string; style?: React.CSSProperties; square?: 'pad' }) => {
   const [failed, setFailed] = useState(false);
   const [raw, setRaw] = useState(false);
   useEffect(() => { setFailed(false); setRaw(false); }, [src]);
   const resized = !raw && String(src || '').includes('res.cloudinary.com') && String(src || '').includes('/upload/');
-  const srcSet = resized ? MAIN_WIDTHS.map((w) => `${cloudinaryTransform(src, w, undefined, 'limit')} ${w}w`).join(', ') : undefined;
+  const sized = (w: number) => (square ? cloudinarySquare(src, w, square) : cloudinaryTransform(src, w, undefined, 'limit'));
+  const srcSet = resized ? MAIN_WIDTHS.map((w) => `${sized(w)} ${w}w`).join(', ') : undefined;
   if (!src || failed) {
     return (
       <div className="w-full h-full flex flex-col items-center justify-center bg-slate-50 text-slate-300">
@@ -150,7 +152,7 @@ const StableProductImage = ({ src, alt, className = '', style }: { src: string; 
   }
   return (
     <img
-      src={resized ? cloudinaryTransform(src, 960, undefined, 'limit') : src}
+      src={resized ? sized(960) : src}
       srcSet={srcSet}
       sizes={resized ? '(min-width: 1024px) 560px, 92vw' : undefined}
       alt={alt}
@@ -301,6 +303,17 @@ const ProductDetails: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<'desc' | 'reviews'>('desc');
   const [qty, setQty] = useState<number>(1);
+  // phones / tablets: the fixed buy bar only while the page's OWN buy controls (options, price, quantity, «أضف للسلة»)
+  // are off screen — it never covers the options (colours / sizes) or the quantity it repeats
+  const buySectionRef = useRef<HTMLDivElement | null>(null);
+  const [buySectionOnScreen, setBuySectionOnScreen] = useState(true);
+  useEffect(() => {
+    const el = buySectionRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') { setBuySectionOnScreen(false); return undefined; }
+    const io = new IntersectionObserver(([e]) => setBuySectionOnScreen(!!e?.isIntersecting), { threshold: 0 });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [product?.id]);
   const [showNotifyModal, setShowNotifyModal] = useState(false);
   const [notifyEmail, setNotifyEmail] = useState('');
   // the photo / video the visitor is looking at, with the product it belongs to (pid): a choice made on another product
@@ -405,6 +418,8 @@ const ProductDetails: React.FC = () => {
     transform: `scale(${product.imagePosition.zoom || 1})`,
     transformOrigin: 'center'
   } : {};
+  // the dashboard's manual zoom / position: that photo keeps exactly its framing (no automatic trim)
+  const hasManualFrame = !!product?.imagePosition && ((product.imagePosition.zoom ?? 1) !== 1 || (product.imagePosition.x ?? 50) !== 50 || (product.imagePosition.y ?? 50) !== 50);
 
   const refreshReviews = useCallback(async () => {
     if (!id) return;
@@ -559,13 +574,14 @@ const ProductDetails: React.FC = () => {
               )}
               
               <div className="relative w-full order-1 ltr:lg:order-2 rtl:lg:order-1">
-                <div className={`relative group rounded-3xl overflow-hidden bg-slate-100 aspect-square flex items-center justify-center border border-slate-100 shadow-inner ${product?.imageFit === 'contain' ? 'p-6' : ''}`}>
+                {/* the product on a white square (no grey frame): an even ~4 % margin, the photo never cut or stretched */}
+                <div className={`relative group rounded-3xl overflow-hidden bg-white aspect-square flex items-center justify-center ring-1 ring-ink-900/[0.06] ${product?.imageFit === 'cover' || shownMedia?.type === 'video' ? '' : 'p-[4%]'}`}>
                   {shownMedia?.type === 'video' ? (
                     <NativeVideoPlayer src={shownMedia.url} poster={heroPoster} />
                   ) : shownMedia?.url ? (
                     // 🚀 تطبيق الإعدادات الخاصة بالعرض
                     <div className="w-full h-full relative overflow-hidden" style={imgStyle}>
-                      <StableProductImage src={shownMedia.url} alt={productTitle} className={`${imgFit} bg-transparent p-0 w-full h-full`} />
+                      <StableProductImage src={shownMedia.url} alt={productTitle} className={`${imgFit} bg-transparent p-0 w-full h-full`} square={product?.imageFit === 'cover' || hasManualFrame ? undefined : 'pad'} />
                     </div>
                   ) : (
                     <div className="w-full h-full flex items-center justify-center bg-slate-50 text-slate-400 font-semibold">{isAR ? 'لا توجد صورة' : 'No media available'}</div>
@@ -594,7 +610,7 @@ const ProductDetails: React.FC = () => {
                 )}
               </button>
               
-              <div className="mt-8">
+              <div className="mt-8" ref={buySectionRef} data-testid="product-buy-section">
 
                 {/* 🚀 السحر في الأزرار والخلايا والألوان المدمجة */}
                 {product.variants && product.variants.length > 0 && (
@@ -735,6 +751,7 @@ const ProductDetails: React.FC = () => {
           and the assistant button move ABOVE this bar (index.css), so nothing covers the price or the button. Gone while the
           cart drawer is open (its own checkout button sits at the bottom) and below every dialog layer (z-[45]) */}
       {!isCartOpen && !showNotifyModal && <MobileBuyBar
+        away={buySectionOnScreen}
         price={formatMoneyJOD(displayPrice)}
         originalPrice={displayOriginalPrice ? formatMoneyJOD(displayOriginalPrice) : ''}
         onSale={!!pdSale.onSale}
@@ -746,14 +763,15 @@ const ProductDetails: React.FC = () => {
   );
 };
 
-const MobileBuyBar = ({ price, originalPrice, onSale, inStock, isAR, onAdd }: { price: string; originalPrice: string; onSale: boolean; inStock: boolean; isAR: boolean; onAdd: () => void }) => {
+const MobileBuyBar = ({ price, originalPrice, onSale, inStock, isAR, onAdd, away = false }: { price: string; originalPrice: string; onSale: boolean; inStock: boolean; isAR: boolean; onAdd: () => void; away?: boolean }) => {
   useEffect(() => {
+    if (away) return undefined;
     const h = document.documentElement;
     h.setAttribute('data-product-bar', '');
     return () => h.removeAttribute('data-product-bar');
-  }, []);
+  }, [away]);
   return (
-    <div data-testid="product-buy-bar" className="lg:hidden fixed inset-x-0 bottom-0 z-[45] bg-white/95 backdrop-blur border-t border-slate-200 shadow-[0_-6px_20px_rgba(15,23,42,0.08)] px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+    <div data-testid="product-buy-bar" data-away={away ? '1' : '0'} aria-hidden={away || undefined} inert={away} className={`lg:hidden fixed inset-x-0 bottom-0 z-[45] transition-[transform,opacity] duration-200 ${away ? 'translate-y-full opacity-0 pointer-events-none' : 'translate-y-0 opacity-100'} bg-white/95 backdrop-blur border-t border-slate-200 shadow-[0_-6px_20px_rgba(15,23,42,0.08)] px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]`}>
       <div className="mx-auto flex max-w-xl items-center gap-3">
         <div className="min-w-0 shrink-0">
           <div data-testid="product-buy-bar-price" className={`font-heading text-[22px] font-bold leading-tight tabular-nums ${onSale ? 'text-rose-700' : 'text-ink-900'}`}>{price}</div>

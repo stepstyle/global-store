@@ -28,6 +28,9 @@ interface LazyImageProps extends Omit<React.ImgHTMLAttributes<HTMLImageElement>,
   widthHint?: number;
   heightHint?: number;
   aspectRatioHint?: string; // مثال: "1 / 1" أو "3 / 2"
+
+  // a product photo on a square white stage (see cloudinarySquare): 'pad' = trimmed + centred, 'fill' = square crop
+  square?: 'pad' | 'fill';
 }
 
 // ---------------------------
@@ -44,6 +47,35 @@ const looksLikeCloudinaryTransform = (firstSegment: string) => {
   if (!s) return false;
   if (s.includes(',')) return true;
   return /^(c_|w_|h_|q_|f_|dpr_|ar_|g_|b_|e_)/.test(s);
+};
+
+/**
+ * A product photo on a SQUARE white stage, as a resized Cloudinary copy (the stored original is never changed):
+ * - 'pad'  : the empty margin around the product is trimmed (e_trim), then the product is centred on a white square
+ *            (c_pad) — every product fills the card the same way, whatever margin its photo had, never cut or stretched
+ * - 'fill' : a square crop around the subject (for photos the admin marked "cover")
+ * Not a Cloudinary address (or one already transformed) -> the address unchanged.
+ */
+// photos NEVER trimmed (only centred on the white square): near-white parts at their edge (clear packaging) could be
+// taken for background. Cloudinary public ids; the stored photos are not touched
+const NO_TRIM_PHOTOS = new Set([
+  'fzfafs6okloepqrtkien', // CHOSCH Happy Bear pens — clear pouch with a clear hanger (p-1773801048352-79, photo 1)
+]);
+const noTrim = (url: string) => { const id = url.split('/').pop()?.replace(/\.[a-z0-9]+$/i, '') || ''; return NO_TRIM_PHOTOS.has(id); };
+const cloudinarySquare = (url: string, w: number, mode: 'pad' | 'fill' = 'pad') => {
+  try {
+    if (!url.includes('res.cloudinary.com') || !url.includes('/upload/')) return url;
+    const [base, restRaw] = url.split('/upload/');
+    if (!base || !restRaw || looksLikeCloudinaryTransform(restRaw.split('/')[0] || '')) return url;
+    const fmt = detectWebPSupport() ? 'f_webp' : 'f_jpg';
+    const size = `w_${Math.round(w)}`;
+    const t = mode === 'fill'
+      ? `c_fill,g_auto,ar_1:1,${size},${fmt},q_auto:good`
+      : `${noTrim(url) ? '' : 'e_trim:3/'}c_pad,ar_1:1,b_white,${size},${fmt},q_auto:good`;
+    return `${base}/upload/${t}/${restRaw}`;
+  } catch {
+    return url;
+  }
 };
 
 const cloudinaryTransform = (url: string, w?: number, h?: number, mode?: 'limit' | 'fill') => {
@@ -179,6 +211,7 @@ const LazyImage: React.FC<LazyImageProps> = ({
   widthHint,
   heightHint,
   aspectRatioHint,
+  square,
   ...imgProps
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -205,13 +238,22 @@ const LazyImage: React.FC<LazyImageProps> = ({
     setWebpSupported(detectWebPSupport());
   }, []);
 
-  // ✅ reset when src/eager changes
+  // ✅ reset when src/eager changes — not on the first mount: a photo already in the browser's memory can fire its
+  // load event BEFORE this effect runs, and resetting then hid a loaded photo under the placeholder for good
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const firstRun = useRef(true);
   useEffect(() => {
+    if (firstRun.current) { firstRun.current = false; return; }
     setIsLoaded(false);
     setHasError(false);
     setRawRetry(false);
     setInView(derivedEager);
   }, [normalizedSrc, derivedEager]);
+  // a photo that finished loading while nobody listened (cache, a re-render): read its real state
+  useEffect(() => {
+    const im = imgRef.current;
+    if (!isLoaded && im && im.complete && im.naturalWidth > 0) setIsLoaded(true);
+  });
 
   // ✅ IntersectionObserver only when needed
   useEffect(() => {
@@ -279,15 +321,17 @@ const LazyImage: React.FC<LazyImageProps> = ({
 
     const set = responsiveWidths
       .filter((n) => Number.isFinite(n) && n > 0)
-      .map((w) => `${cloudinaryTransform(finalSrc, w, undefined, 'limit')} ${w}w`)
+      .map((w) => `${square ? cloudinarySquare(finalSrc, w, square) : cloudinaryTransform(finalSrc, w, undefined, 'limit')} ${w}w`)
       .join(', ');
 
     return set || undefined;
-  }, [finalSrc, isCloudinary, responsiveWidths]);
+  }, [finalSrc, isCloudinary, responsiveWidths, square]);
 
   const resolvedSrc = useMemo(() => {
     if (!finalSrc) return '';
     if (!isCloudinary) return finalSrc;
+
+    if (square) return cloudinarySquare(finalSrc, cloudinarySize && cloudinarySize > 0 ? cloudinarySize : 480, square);
 
     if (cloudinarySize && cloudinarySize > 0) {
       return cloudinaryTransform(finalSrc, cloudinarySize, cloudinarySize, 'fill');
@@ -300,7 +344,7 @@ const LazyImage: React.FC<LazyImageProps> = ({
     }
 
     return finalSrc;
-  }, [finalSrc, isCloudinary, cloudinarySize, expectedDisplayWidth]);
+  }, [finalSrc, isCloudinary, cloudinarySize, expectedDisplayWidth, square]);
 
   const showFallback = useMemo(() => hasError && isValidUrl(fallbackSrc), [hasError, fallbackSrc]);
 
@@ -350,6 +394,7 @@ const LazyImage: React.FC<LazyImageProps> = ({
         </div>
       ) : inView ? (
         <img
+          ref={imgRef}
           src={rawRetry ? finalSrc : resolvedSrc}
           srcSet={rawRetry ? undefined : srcSet}
           sizes={!rawRetry && srcSet ? resolvedSizes : undefined}
@@ -382,5 +427,5 @@ const LazyImage: React.FC<LazyImageProps> = ({
   );
 };
 
-export { cloudinaryTransform };
+export { cloudinaryTransform, cloudinarySquare, NO_TRIM_PHOTOS };
 export default LazyImage;

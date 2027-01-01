@@ -129,15 +129,57 @@ export default function WheelPopup() {
 
   const close = () => setOpen(false);
 
+  // the floating button never sits on a product (photo, price, buy button) or any control: on scroll / resize it looks
+  // at what is under its place; when something is there it becomes a slim tab in the screen's edge margin (outside the
+  // cards), and comes back as the round button where the place is free. Same rule as the shop assistant's launcher.
+  const fabShown = !open && !quiet && available === true && !FAB_HIDDEN_PATHS.some((re) => re.test(path));
+  const fabRef = useRef<HTMLButtonElement | null>(null);
+  const fabHome = useRef<{ left: number; right: number; top: number; bottom: number } | null>(null);
+  const [fabMode, setFabMode] = useState<'button' | 'tab'>('button');
+  useEffect(() => {
+    if (!fabShown) return undefined;
+    let timer = 0;
+    const BLOCK = '[data-product-id], button, a, input, select, textarea, label, [role="button"]';
+    const covers = (b: { left: number; right: number; top: number; bottom: number }) => {
+      const pts: [number, number][] = [[b.left + 3, b.top + 3], [b.right - 3, b.top + 3], [b.left + 3, b.bottom - 3], [b.right - 3, b.bottom - 3], [(b.left + b.right) / 2, (b.top + b.bottom) / 2]];
+      return pts.some(([x, y]) => document.elementsFromPoint(x, y).some((n) => !fabRef.current?.contains(n) && !!n.closest(BLOCK) && !n.closest('[data-testid=wheel-fab]')));
+    };
+    const check = () => {
+      timer = 0;
+      const el = fabRef.current;
+      if (!el) return;
+      // the round button's own place is measured while it is shown as the round button
+      if (fabMode === 'button') { const r = el.getBoundingClientRect(); if (r.width) fabHome.current = { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; }
+      const home = fabHome.current;
+      if (!home) return;
+      const next = covers(home) ? 'tab' : 'button';
+      if (next !== fabMode) setFabMode(next);
+    };
+    const onMove = () => { if (!timer) timer = window.setTimeout(check, 80); };
+    // a new screen size: measure the round button's place again
+    const onResize = () => { fabHome.current = null; setFabMode('button'); };
+    check();
+    window.addEventListener('scroll', onMove, { passive: true });
+    window.addEventListener('resize', onResize);
+    const late = window.setTimeout(check, 900); // cards that arrive after the button
+    return () => { window.clearTimeout(timer); window.clearTimeout(late); window.removeEventListener('scroll', onMove); window.removeEventListener('resize', onResize); };
+  }, [fabShown, fabMode, path]);
+
   return (
     <>
-      {!open && !quiet && available === true && !FAB_HIDDEN_PATHS.some((re) => re.test(path)) && (
+      {fabShown && (
         <button
-          type="button" onClick={() => setOpen(true)} data-testid="wheel-fab" data-ad-visit={fromAd ? '1' : '0'}
-          className="fixed bottom-24 start-4 z-[60] flex min-h-[44px] items-center gap-2 rounded-full border border-gold-200 bg-paper-50/95 px-3.5 py-2 text-sm font-black text-ink-900 shadow-lift backdrop-blur focus:outline-none focus-visible:ring-4 focus-visible:ring-gold-300"
+          ref={fabRef}
+          type="button" onClick={() => setOpen(true)} data-testid="wheel-fab" data-mode={fabMode} data-ad-visit={fromAd ? '1' : '0'}
+          // round: a small round button (phones: only the wheel); tab: a slim gold tab in the screen's edge margin
+          className={fabMode === 'tab'
+            ? 'fixed bottom-28 start-0 z-[60] flex h-14 w-4 items-center justify-center rounded-e-xl bg-gradient-to-b from-gold-300 to-gold-500 text-[11px] leading-none shadow-lift focus:outline-none focus-visible:ring-4 focus-visible:ring-gold-300'
+            : 'fixed bottom-24 start-3 sm:start-4 z-[60] flex h-11 w-11 sm:h-auto sm:w-auto sm:min-h-[44px] items-center justify-center gap-2 rounded-full border border-gold-200 bg-paper-50/95 sm:px-3.5 sm:py-2 text-sm font-black text-ink-900 shadow-lift backdrop-blur focus:outline-none focus-visible:ring-4 focus-visible:ring-gold-300'}
           aria-label={isAR ? 'افتح دولاب الحظ' : 'Open the lucky wheel'}
         >
-          <span aria-hidden="true">🎡</span>{isAR ? 'دولاب الحظ' : 'Lucky wheel'}
+          {fabMode === 'tab'
+            ? <span aria-hidden="true">🎡</span>
+            : <><span aria-hidden="true" className="text-[20px] sm:text-sm leading-none">🎡</span><span className="hidden sm:inline">{isAR ? 'دولاب الحظ' : 'Lucky wheel'}</span></>}
         </button>
       )}
       {open && (

@@ -367,8 +367,16 @@ export async function runTimerScenarios(ctx) {
       must(/18/.test(P.price) && /24/.test(P.orig), `${tag}: price changed ${P.price} / ${P.orig}`);
       must(P.gets <= 1, `${tag}: ${P.gets} plain reads of the timer document on one page load`);
       if (tag === 'phone') {
+        // the page's own buy controls are on screen here: the fixed bar steps away (never over the options / quantity)
+        await sleep(400);
+        must(await t.evaluate(`document.querySelector('[data-testid=product-buy-bar]')?.dataset.away === '1'`), 'buy bar shown over the page\'s own buy controls');
+        // scrolled past them: the bar is back, clickable, not covered
+        await t.evaluate(`scrollTo(0, document.documentElement.scrollHeight); true`);
+        await t.waitFor(`document.querySelector('[data-testid=product-buy-bar]')?.dataset.away === '0'`, 5_000, 'buy bar back below the buy controls');
+        await sleep(400);
         const top = await t.evaluate(`(() => { const b = document.querySelector('[data-testid=product-buy-bar-add]').getBoundingClientRect(); const e = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2); return !!e && !!e.closest('[data-testid=product-buy-bar]'); })()`);
         must(top, 'buy button covered');
+        await t.evaluate(`scrollTo(0, 0); true`);
       }
       await shot(t, `${tag}-08-product-discount-timer`);
       // a product WITHOUT a discount: no strip

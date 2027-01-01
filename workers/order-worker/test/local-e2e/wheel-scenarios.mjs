@@ -760,6 +760,64 @@ export function buildWheelScenarios(ctx) {
       assert.equal(await t.evaluate(badge), ctx.wheelMode !== 'live', `badge shown only in a TEST build (mode ${ctx.wheelMode})`);
       await shot(t, `wu10-open-${ctx.wheelMode}`, { full: false });
     }],
+    ['WU17', 'SCROLLING THE SHOP ON A PHONE (320 / 390 / 430): at every step of the page the wheel button and the shop assistant never sit on a product card (photo, price, buy button) or any control; where a card is under its place the wheel button becomes a slim edge tab outside the cards; it comes back as the round button where the place is free; still opens the wheel', async (t) => {
+      const OVER = `(() => {
+        const vis = (e) => { if (!e) return null; const s = getComputedStyle(e); if (s.opacity === '0' || s.visibility === 'hidden' || s.display === 'none') return null; const r = e.getBoundingClientRect(); return r.width && r.height ? r : null; };
+        const fl = [['wheel', vis(document.querySelector('[data-testid=wheel-fab]'))], ['assistant', vis(document.querySelector('[data-testid=assistant-open]'))]].filter((x) => x[1]);
+        const targets = [...document.querySelectorAll('[data-product-id]')].map((c) => ({ c, r: c.getBoundingClientRect() })).filter((x) => x.r.bottom > 0 && x.r.top < innerHeight);
+        const hit = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left) - 1) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) - 1);
+        const bad = []; let shotTaken = false;
+        for (const [n, r] of fl) for (const x of targets) if (hit(r, x.r) > 0) bad.push(n + ' over ' + x.c.dataset.productId + ' (' + Math.round(hit(r, x.r)) + 'px2, fab ' + [r.left, r.top, r.width, r.height].map(Math.round).join(',') + ' card ' + [x.r.left, x.r.top, x.r.right, x.r.bottom].map(Math.round).join(',') + ' lift ' + (document.querySelector('[data-testid=assistant-open]')?.dataset.lift) + ')');
+        for (const [n, r] of fl) for (const b of document.querySelectorAll('main button, main a, header button, header a')) { const br = b.getBoundingClientRect(); if (br.width && hit(r, br) > 0 && !b.closest('[data-testid=wheel-fab],[data-testid=assistant-open]')) bad.push(n + ' over control "' + (b.getAttribute('aria-label') || b.textContent || '').trim().slice(0, 30) + '"'); }
+        if (fl.length === 2 && hit(fl[0][1], fl[1][1]) > 0) bad.push('wheel over assistant');
+        return { bad, wheel: document.querySelector('[data-testid=wheel-fab]')?.dataset.mode || 'none', assistant: document.querySelector('[data-testid=assistant-open]')?.dataset.mode || 'none', y: Math.round(scrollY), max: document.documentElement.scrollHeight - innerHeight };
+      })()`;
+      const report = [];
+      for (const [vw, vh] of [[320, 700], [390, 844], [430, 932]]) {
+        await viewport(t, vw, vh, true);
+        await t.send('Emulation.setTouchEmulationEnabled', { enabled: true }).catch(() => {});
+        await fresh(t);
+        await t.navigate(`${ctx.base}/?r=${Date.now()}#/`);
+        await t.evaluate("localStorage.setItem('anta_cookie_consent_v1', 'declined'); localStorage.setItem('anta_wheel_popup_seen_v1', '1'); true");
+        await t.navigate(`${ctx.base}/?r=${Date.now()}#/`);
+        // a new visitor: the popup opens by itself once — closed, then the shop
+        await t.waitFor(`!!document.querySelector('[data-testid=wheel-popup]') || !!document.querySelector('[data-testid=wheel-fab]')`, 20_000, 'wheel ready');
+        if (await t.evaluate(`!!document.querySelector('[data-testid=wheel-close]')`)) await t.evaluate(`document.querySelector('[data-testid=wheel-close]').click(); true`);
+        await t.evaluate(`location.hash = '#/shop'; true`);
+        await t.waitFor(`document.querySelectorAll('[data-product-id]').length >= 6 && (!!document.querySelector('[data-testid=wheel-fab]') || !!document.querySelector('[data-testid=wheel-close]'))`, 20_000, 'shop with the wheel button');
+        await t.waitFor(`!!document.querySelector('[data-testid=assistant-open]')`, 20_000, 'assistant launcher');
+        await sleep(1_500);
+        if (await t.evaluate(`!!document.querySelector('[data-testid=wheel-close]')`)) { await t.evaluate(`document.querySelector('[data-testid=wheel-close]').click(); true`); await sleep(800); }
+        const modes = new Set(); let steps = 0, byFinger = 0, byScript = 0; const bad = []; let shotTaken = false;
+        for (let i = 0; i < 40; i++) {
+          const s = await t.evaluate(OVER);
+          steps++; modes.add(`wheel:${s.wheel}`); modes.add(`assistant:${s.assistant}`);
+          for (const b of s.bad) bad.push(`${vw} y=${s.y}: ${b}`);
+          if (s.bad.length && !shotTaken) { shotTaken = true; await shot(t, `wu17-${vw}-covered-${i}`); }
+          if (i === 3 || i === 8) await shot(t, `wu17-${vw}-scroll-${i}`, { full: false });
+          if (s.y >= s.max - 2) break;
+          // a finger scroll down (touch), then the page settles
+          await t.send('Input.synthesizeScrollGesture', { x: Math.round(vw / 2), y: Math.round(vh * 0.6), yDistance: -Math.round(vh * 0.45), gestureSourceType: 'touch', speed: 1600, preventFling: true }).catch(() => {});
+          await sleep(150);
+          if (Math.round(await t.evaluate('scrollY')) === s.y) { byScript++; await t.evaluate(`scrollBy(0, ${Math.round(vh * 0.45)}); true`); } else byFinger++;
+          await sleep(450);
+        }
+        // back to the top of the page: the round button again where its place is free
+        await t.evaluate(`scrollTo(0, 0); true`);
+        await sleep(600);
+        const top = await t.evaluate(OVER);
+        for (const b of top.bad) bad.push(`${vw} top: ${b}`);
+        report.push(`${vw}: ${steps} steps (finger ${byFinger}, script ${byScript}), page ${top.max}px, modes ${[...modes].join(' ')}, at the top wheel=${top.wheel}`);
+        if (bad.length) console.log(`[WU17] ${vw} covered: ${[...new Set(bad)].slice(0, 30).join(' ;; ')}`);
+        assert.deepEqual(bad, [], `covered at ${vw}`);
+        assert.ok(modes.has('wheel:tab') || modes.has('wheel:button'), 'wheel button present while scrolling');
+        // the tab still opens the wheel
+        await t.evaluate(`document.querySelector('[data-testid=wheel-fab]').click(); true`);
+        await t.waitFor(`!!document.querySelector('[data-testid=wheel-popup] [data-testid=wheel-dial]')`, 15_000, 'the button opens the wheel');
+        await t.evaluate(`document.querySelector('[data-testid=wheel-close]').click(); true`);
+      }
+      console.log(`[WU17] ${report.join(' | ')}`);
+    }],
     // WU11-WU15: the automatic popup on any page + the result window (wheel-popup-scenarios.mjs)
     ...buildPopupScenarios({ ctx, viewport, fresh, shot, spinAndWait, waitResult, openCheckoutWith, NONES, BIG, CART_OK, LANDING, noHScroll }),
   ];

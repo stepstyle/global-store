@@ -57,7 +57,9 @@ const scrollToTopInstant = () => {
 const CookieBanner: React.FC = () => {
   const { t, language } = useCart() as any;
   const { pathname } = useLocation();
-  const [show, setShow] = useState(false);
+  // no choice saved yet = the notice is part of the FIRST render (no later insertion that would push the page down:
+  // it sits in the page under the header, so appearing after the first paint was a layout shift of ~0.1 on phones)
+  const [show, setShow] = useState(() => { const c = safeStorage.get(COOKIE_KEY); return c !== 'accepted' && c !== 'declined'; });
   // opened from «إعدادات ملفات الارتباط»: shown on any page, with the current choice
   const [reopened, setReopened] = useState<CookieChoice | null>(null);
   const visible = show && (reopened !== null || !HIDDEN_ON.test(pathname || ''));
@@ -109,13 +111,8 @@ const CookieBanner: React.FC = () => {
     // a withdrawal the Worker did not receive last time (offline, page closed): sent again now
     if (WORKER_URL) void retryPendingWithdrawal({ workerUrl: WORKER_URL, storage: localStore(), choice })?.catch(() => false);
     // Accepted on an earlier visit → load analytics. Declined or no choice yet → nothing is loaded.
+    // No choice yet: asked AT ONCE, from the first render (see useState above); nothing loads before «موافق».
     if (choice === 'accepted') loadTracking();
-    if (choice === 'accepted' || choice === 'declined') return;
-
-    // asked AT ONCE (the same two choices, same storage key): the old 2.5 s wait — on top of a slow start-up — meant most
-    // ad visitors had scrolled away or left before they were asked. Nothing loads before the visitor accepts.
-    const id = window.setTimeout(() => setShow(true), 0);
-    return () => window.clearTimeout(id);
   }, []);
 
   // only while the bar is actually on screen (never a silent "decline" from Escape on the checkout page)
@@ -129,12 +126,14 @@ const CookieBanner: React.FC = () => {
     return () => window.removeEventListener('keydown', onKey);
   }, [visible, decline, reopened]);
 
-  // lets other bottom-docked controls (the shopping assistant button) move above the bar while it is shown
+  // lets other bottom-docked controls (the shopping assistant button) move above the bar while it is DOCKED at the
+  // bottom (reopened from the footer link); the first ask sits in the page and needs nobody to move
+  const docked = visible && !!reopened;
   useEffect(() => {
-    if (!visible) return;
+    if (!docked) return;
     document.documentElement.setAttribute('data-cookie-bar', '');
     return () => document.documentElement.removeAttribute('data-cookie-bar');
-  }, [visible]);
+  }, [docked]);
 
   if (!visible) return null;
 
@@ -146,9 +145,14 @@ const CookieBanner: React.FC = () => {
       data-testid="cookie-bar"
       aria-label={language === 'ar' ? 'ملفات تعريف الارتباط' : 'Cookies'}
       aria-live="polite"
+      data-placement={reopened ? 'docked' : 'in-page'}
       className={[
-        'fixed inset-x-0 bottom-0 z-[100] px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pointer-events-none',
-        'md:inset-x-auto md:start-6 md:bottom-6 md:px-0 md:pb-0 md:max-w-lg',
+        reopened
+          // reopened from the footer link (the visitor asked for it, wherever they are): docked to the bottom, as before
+          ? 'fixed inset-x-0 bottom-0 z-[100] px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pointer-events-none md:inset-x-auto md:start-6 md:bottom-6 md:px-0 md:pb-0 md:max-w-lg'
+          // first ask: IN the page under the header, same card, on every screen size — it pushes the page down and
+          // never covers a product, a filter or a button (the floating card covered the shop filters on desktop)
+          : 'relative z-[40] px-3 pt-3 pointer-events-none md:px-6 lg:mx-auto lg:max-w-3xl',
         prefersReducedMotion ? '' : 'animate-in fade-in slide-in-from-bottom-4 duration-500 ease-out',
       ].join(' ')}
     >

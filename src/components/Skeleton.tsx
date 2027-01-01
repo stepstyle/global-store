@@ -5,35 +5,27 @@ export const Skeleton: React.FC<{ className?: string }> = ({ className = '' }) =
   <div className={`animate-pulse bg-slate-200/70 rounded-xl ${className}`} />
 );
 
+// the same shape as the product card (square photo edge to edge, compact details): no jump when the cards arrive
 export const ProductCardSkeleton: React.FC = () => (
-  <div className="bg-white rounded-3xl p-4 sm:p-5 border border-slate-100 shadow-sm h-full flex flex-col">
+  <div className="bg-white rounded-2xl ring-1 ring-ink-900/[0.07] overflow-hidden h-full flex flex-col">
     {/* صورة المنتج */}
-    <Skeleton className="w-full aspect-square mb-5 rounded-2xl" />
-    
-    <div className="space-y-3.5 flex-1">
-      {/* التصنيف والتقييم */}
-      <div className="flex justify-between items-center">
-        <Skeleton className="w-16 h-5 rounded-full" />
-        <Skeleton className="w-10 h-4 rounded-md" />
-      </div>
-      
+    <Skeleton className="w-full aspect-square rounded-none" />
+
+    <div className="flex-1 px-2.5 sm:px-4 pt-2.5 sm:pt-3 pb-3 sm:pb-4 space-y-2">
       {/* اسم المنتج */}
-      <div className="space-y-2">
-        <Skeleton className="w-full h-5 rounded-lg" />
-        <Skeleton className="w-2/3 h-5 rounded-lg" />
+      <Skeleton className="w-full h-4 rounded-md" />
+      <Skeleton className="w-2/3 h-4 rounded-md" />
+      {/* السعر وزر الإضافة */}
+      <div className="pt-2 flex justify-between items-end">
+        <Skeleton className="w-16 h-6 rounded-md" />
+        <Skeleton className="w-9 h-9 rounded-full" />
       </div>
-    </div>
-    
-    {/* السعر وزر الإضافة */}
-    <div className="mt-6 flex justify-between items-end pt-5 border-t border-slate-50">
-      <Skeleton className="w-20 h-7 rounded-lg" />
-      <Skeleton className="w-10 h-10 rounded-xl" />
     </div>
   </div>
 );
 
 export const ProductSkeletonGrid: React.FC<{ count?: number }> = ({ count = 4 }) => (
-  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 w-full">
+  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5 w-full">
     {[...Array(count)].map((_, i) => (
       <ProductCardSkeleton key={i} />
     ))}

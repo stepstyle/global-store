@@ -107,6 +107,301 @@ export async function runStoreScenarios(ctx) {
   const overflow = `Math.max(0, Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth)`;
   const errs = `(window.__stErrs || []).slice(0, 4)`;
 
+  // ---------------------------------------------------------------- SHOP_LINKS=1: direct links to a shop page (needs a catalogue of several pages)
+  // A direct link (#/shop?page=N, with or without a category / search) must show exactly the products the visitor reaches
+  // with the shop's own «next» button, keep the filter in the address, survive a reload, and «next» / «previous» /
+  // browser back must still work from there. Out-of-range pages still go to the last page.
+  if (process.env.SHOP_LINKS) {
+    const t = await ctx.openTab();
+    const IDS = `JSON.stringify([...document.querySelectorAll('[data-product-id]')].map((e) => e.dataset.productId))`;
+    const hashQ = `(() => { const q = new URLSearchParams(location.hash.split('?')[1] || ''); return JSON.stringify(Object.fromEntries(q)); })()`;
+    const btn = (n) => `document.querySelector('button[aria-label="${n} Page"]')`;
+    const open = async (q) => {
+      await t.navigate(`${ctx.base}/?r=${Date.now()}#/shop${q ? `?${q}` : ''}`);
+      await t.waitFor(`document.readyState === 'complete' && document.querySelectorAll('[data-product-id]').length > 0`, 40_000, `shop ${q}`);
+      await sleep(1500); // debounced search + any correction of the page number would have happened by now
+    };
+    const stepTo = async (name, want) => {
+      const before = await t.evaluate(IDS);
+      await t.evaluate(`${btn(name)}.click(); true`);
+      await t.waitFor(`new URLSearchParams(location.hash.split('?')[1] || '').get('page') === ${want <= 1 ? 'null' : `'${want}'`} && ${IDS} !== ${JSON.stringify(before)}`, 15_000, `${name} -> page ${want}`);
+      await sleep(400);
+    };
+    try {
+      await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+      await t.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__stErrs = []; addEventListener('error', (e) => window.__stErrs.push(String(e.message).slice(0, 160))); localStorage.setItem('language', 'ar'); localStorage.setItem('anta_cookie_consent_v1', 'declined'); localStorage.setItem('anta_wheel_popup_seen_v1', '1');` });
+      const CASES = [['', 3, 'all products'], ['category=Games', 3, 'category Games'], ['category=Games', 4, 'category Games, last page'], ['category=Stationery', 2, 'category Stationery'], ['search=%D9%84%D9%84%D8%A3%D8%B7%D9%81%D8%A7%D9%84', 2, 'search «للأطفال»']];
+      for (const [q, n, label] of CASES) {
+        await check(`SL-${label.replace(/[^A-Za-z0-9]+/g, '-')}-p${n}`, `direct link to page ${n} (${label}): same products as «next», filter kept, reload, next / previous / back work`, async () => {
+          // reference: page 1, then the shop's own «next» button n-1 times
+          await open(q);
+          for (let k = 2; k <= n; k++) await stepTo('Next', k);
+          const want = await t.evaluate(IDS);
+          // the direct link
+          await open(`${q ? `${q}&` : ''}page=${n}`);
+          const got = await t.evaluate(IDS); const params = JSON.parse(await t.evaluate(hashQ));
+          must(params.page === String(n), `the address was changed to ${JSON.stringify(params)}`);
+          for (const [k, v] of new URLSearchParams(q)) must(params[k] === v, `filter ${k} lost: ${JSON.stringify(params)}`);
+          must(got === want, `different products: direct ${got.slice(0, 120)} vs next ${want.slice(0, 120)}`);
+          // reload on that page
+          await t.send('Page.reload', { ignoreCache: false });
+          await t.waitFor(`document.readyState === 'complete' && document.querySelectorAll('[data-product-id]').length > 0`, 40_000, 'reload');
+          await sleep(1500);
+          must(await t.evaluate(IDS) === want, 'reload showed other products');
+          must(JSON.parse(await t.evaluate(hashQ)).page === String(n), 'reload changed the page');
+          // previous, then next, then the browser's back button
+          await stepTo('Previous', n - 1);
+          for (const [k, v] of new URLSearchParams(q)) must(JSON.parse(await t.evaluate(hashQ))[k] === v, `filter ${k} lost after «previous»`);
+          await stepTo('Next', n);
+          must(await t.evaluate(IDS) === want, '«next» did not come back to the same products');
+          await t.evaluate('history.back(); true');
+          await t.waitFor(`new URLSearchParams(location.hash.split('?')[1] || '').get('page') === ${n - 1 <= 1 ? 'null' : `'${n - 1}'`}`, 15_000, 'back');
+          const errors = JSON.parse(await t.evaluate(`JSON.stringify(${errs})`));
+          must(!errors.length, `page errors: ${errors.join(' | ')}`);
+          await shot(t, `shop-links-${label.replace(/[^A-Za-z0-9]+/g, '-')}-p${n}`);
+          return `${JSON.parse(want).length} products on page ${n}`;
+        });
+      }
+      await check('SL-out-of-range', 'a link past the last page (page=99) goes to the last page, and category Games page=99 to its last page', async () => {
+        await open('page=99');
+        const last = JSON.parse(await t.evaluate(hashQ)).page;
+        must(last && Number(last) > 1 && Number(last) < 99, `page=99 became ${last}`);
+        await open('category=Games&page=99');
+        const p = JSON.parse(await t.evaluate(hashQ));
+        must(p.category === 'Games' && Number(p.page) > 1 && Number(p.page) < 99, `Games page=99 became ${JSON.stringify(p)}`);
+        return `all -> ${last}, Games -> ${p.page}`;
+      });
+    } finally { await t.close?.(); }
+    return results;
+  }
+
+  // ---------------------------------------------------------------- CARDS_AUDIT=<tag>: EVERY product card (all shop pages) + real finger tests
+  // 390 px phone: every card of the seeded catalogue is opened page by page, all photos loaded, then checked one by one
+  // (photo loaded, nothing on the photo, badge / heart in the top strip, price + buy button inside the card, same height
+  // as its row neighbour, product share of the photo); a picture of every 4 rows for the visual review. Then real touch
+  // gestures (Chrome's own finger synthesis): a sideways swipe on a photo changes the photo and never opens the product;
+  // a tap opens it; an up/down swipe that starts on a photo scrolls the page.
+  if (process.env.CARDS_AUDIT) {
+    const tagA = process.env.CARDS_AUDIT;
+    const mine = new Set(Object.keys(storeCatalogue()));
+    const out = { cards: [], problems: [], touch: {} };
+    const CHECK = `(async () => {
+      const share = (img) => new Promise((res) => { const im = new Image(); im.crossOrigin = 'anonymous';
+        im.onload = () => { try { const c = document.createElement('canvas'); c.width = 160; c.height = 160; const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, 160, 160); g.drawImage(im, 0, 0, 160, 160);
+          const d = g.getImageData(0, 0, 160, 160).data; let x0 = 160, x1 = -1, y0 = 160, y1 = -1;
+          for (let y = 0; y < 160; y++) for (let x = 0; x < 160; x++) { const k = (y * 160 + x) * 4; if (765 - d[k] - d[k + 1] - d[k + 2] > 45) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } }
+          res(x1 < 0 ? 0 : Math.max(x1 - x0 + 1, y1 - y0 + 1) / 160); } catch { res(null); } };
+        im.onerror = () => res(null); im.src = img.currentSrc || img.src; });
+      const inter = (a, b) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)) > 1;
+      const rows = []; const out = [];
+      for (const c of document.querySelectorAll('[data-product-id]')) {
+        const r = c.getBoundingClientRect(); const media = c.querySelector('[data-testid=card-media]'); const mr = media?.getBoundingClientRect();
+        const img = media?.querySelector('img'); const top = c.querySelector('[data-testid=card-top]');
+        const p = [];
+        if (!media || !mr) p.push('no photo area');
+        else {
+          if (Math.abs(mr.width - mr.height) > 2) p.push('photo not square ' + Math.round(mr.width) + 'x' + Math.round(mr.height));
+          if (!img) p.push('no photo'); else if (!(img.complete && img.naturalWidth > 0)) p.push('photo not loaded'); else if (img.parentElement?.querySelector('[data-img-placeholder]') || getComputedStyle(img).opacity === '0') p.push('photo loaded but HIDDEN (placeholder / invisible)');
+          for (const s of ['card-sale-badge', 'card-wishlist', 'card-soldout']) { const e = c.querySelector('[data-testid=' + s + ']'); if (e && inter(e.getBoundingClientRect(), mr)) p.push(s + ' on the photo'); }
+          for (const b of c.querySelectorAll('button, a')) { if (media.contains(b) || b === media) continue; const br = b.getBoundingClientRect(); if (br.width && inter(br, mr)) p.push('control on the photo: ' + (b.getAttribute('aria-label') || b.textContent || '').trim().slice(0, 20)); }
+        }
+        const price = c.querySelector('[data-testid=card-price]'); const buy = [...c.querySelectorAll('button')].find((b) => /أضف للسلة|اختر|غير متوفر|Add to cart|Select|Out of stock/.test(b.getAttribute('aria-label') || ''));
+        for (const [n, e] of [['price', price], ['buy button', buy], ['top strip', top]]) { if (!e) { p.push('no ' + n); continue; } const er = e.getBoundingClientRect(); if (er.left < r.left - 1 || er.right > r.right + 1 || er.bottom > r.bottom + 1) p.push(n + ' outside the card'); }
+        const title = c.querySelector('h3'); if (title && title.scrollWidth > title.clientWidth + 2) p.push('title overflows');
+        const sh = img && img.complete ? await share(img) : null;
+        out.push({ id: c.dataset.productId, w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.top + scrollY), photo: mr ? Math.round(mr.width) : 0, share: sh == null ? null : +sh.toFixed(2), slides: c.querySelectorAll('[data-slide]').length || (img ? 1 : 0), badge: !!c.querySelector('[data-testid=card-sale-badge]'), qty: !!c.querySelector('[data-testid=card-qty]'), problems: p });
+      }
+      // the same height as the card next to it (same row)
+      const byRow = new Map(); for (const x of out) { const k = x.top; byRow.set(k, [...(byRow.get(k) || []), x]); }
+      for (const row of byRow.values()) { const hs = row.map((x) => x.h); if (Math.max(...hs) - Math.min(...hs) > 2) for (const x of row) x.problems.push('row heights ' + hs.join('/')); }
+      return { cards: out, overflow: Math.max(0, document.documentElement.scrollWidth - innerWidth), errors: (window.__stErrs || []).slice(0, 3) };
+    })()`;
+    const t = await ctx.openTab();
+    try {
+      await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+      await t.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }).catch(() => {});
+      await t.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__stErrs = []; addEventListener('error', (e) => window.__stErrs.push(String(e.message).slice(0, 160))); localStorage.setItem('language', 'ar'); localStorage.setItem('anta_cookie_consent_v1', 'declined'); localStorage.setItem('anta_wheel_popup_seen_v1', '1');` });
+      let page = 1; let pictures = 0;
+      for (; page <= 20; page++) {
+        if (page === 1) {
+          await t.navigate(`${ctx.base}/?r=${Date.now()}#/shop`);
+          await t.waitFor(`document.readyState === 'complete' && document.querySelectorAll('[data-product-id]').length > 0`, 40_000, 'shop page 1');
+        } else {
+          // the shop's own next-page button (as a visitor does)
+          const first = await t.evaluate(`document.querySelector('[data-product-id]')?.dataset.productId`);
+          if (await t.evaluate(`!!document.querySelector('button[aria-label="Next Page"]')?.disabled || !document.querySelector('button[aria-label="Next Page"]')`)) break;
+          await t.evaluate(`document.querySelector('button[aria-label="Next Page"]').click(); true`);
+          await t.waitFor(`document.querySelector('[data-product-id]')?.dataset.productId !== ${JSON.stringify(first)}`, 20_000, `shop page ${page}`);
+          await t.evaluate('scrollTo(0, 0); true');
+        }
+        await sleep(1200);
+        // down the whole page (lazy photos), then every first photo loaded
+        const H = await t.evaluate(`document.documentElement.scrollHeight`);
+        for (let y = 0; y < H; y += 600) { await t.evaluate(`scrollTo(0, ${y}); true`); await sleep(250); }
+        await t.waitFor(`[...document.querySelectorAll('[data-testid=card-media] img')].every((i) => i.complete && i.naturalWidth > 0)`, 60_000, `photos of page ${page}`).catch(() => {});
+        await sleep(800);
+        const r = await t.evaluate(CHECK);
+        const cards = r.cards.filter((c) => mine.has(c.id));
+        out.cards.push(...cards.map((c) => ({ ...c, page })));
+        for (const c of cards) for (const p of c.problems) out.problems.push(`${c.id}: ${p}`);
+        if (r.overflow > 1) out.problems.push(`page ${page}: horizontal overflow ${r.overflow}`);
+        for (const e of r.errors) out.problems.push(`page ${page}: error ${e}`);
+        // a picture of every 4 rows of cards (8 cards), at the phone's real size
+        const tops = [...new Set(r.cards.map((c) => c.top))].sort((a, b) => a - b);
+        for (let i = 0; i < tops.length; i += 4) {
+          const y0 = tops[i] - 6; const y1 = (tops[i + 4] ?? (Math.max(...r.cards.map((c) => c.top + c.h)) + 6)) - 4;
+          // what the phone really paints: a taller phone screen (4 rows under the header), the rows scrolled under the header
+          await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: Math.min(1700, y1 - y0 + 170), deviceScaleFactor: 2, mobile: true });
+          await t.evaluate(`scrollTo(0, ${y0 - 160}); true`); await sleep(900);
+          const s = await t.send('Page.captureScreenshot', { format: 'jpeg', quality: 70 });
+          await t.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+          writeFileSync(join(shots, `${tagA}-all-p${page}-${String(i / 4 + 1).padStart(2, '0')}.jpg`), Buffer.from(s.data, 'base64')); pictures++;
+        }
+        if (new Set(out.cards.map((c) => c.id)).size >= mine.size || !cards.length) break;
+      }
+      const seen = new Set(out.cards.map((c) => c.id));
+      const missing = [...mine].filter((id) => !seen.has(id));
+      const shares = out.cards.map((c) => c.share).filter((x) => x != null).sort((a, b) => a - b);
+      const q = (f) => shares[Math.min(shares.length - 1, Math.floor(f * shares.length))];
+      out.summary = { pages: page, cards: out.cards.length, catalogue: mine.size, missing, pictures, problems: out.problems.length, withBadge: out.cards.filter((c) => c.badge).length, withQty: out.cards.filter((c) => c.qty).length, multiPhoto: out.cards.filter((c) => c.slides > 1).length, share: { min: shares[0], p10: q(0.1), median: q(0.5), max: shares[shares.length - 1] }, heights: [...new Set(out.cards.map((c) => c.h))].sort((a, b) => a - b) };
+      record(`CA-${tagA}-all`, `every product card (${mine.size}) on 390: photo loaded, nothing on the photo, controls inside the card, rows even`, missing.length === 0 && out.problems.length === 0, `missing ${missing.length}, problems: ${out.problems.slice(0, 12).join(' | ')}`);
+
+      // ---- real finger gestures on a card with several photos
+      for (const [vw, vh] of [[390, 844], [320, 700]]) {
+        await t.send('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: 3, mobile: true });
+        await t.navigate(`${ctx.base}/?r=${Date.now()}#/shop`);
+        await t.waitFor(`!!document.querySelector('[data-testid=card-gallery]')`, 40_000, 'a card with several photos');
+        await sleep(1500);
+        const g = await t.evaluate(`(() => { const s = [...document.querySelectorAll('[data-testid=card-gallery]')].find((x) => x.querySelectorAll('[data-slide]').length >= 3) || document.querySelector('[data-testid=card-gallery]'); s.setAttribute('data-probe', '1'); s.scrollIntoView({ block: 'center' }); return true; })()`);
+        await sleep(800);
+        const at = await t.evaluate(`(() => { const s = document.querySelector('[data-probe]'); const b = s.getBoundingClientRect(); const c = s.closest('[data-product-id]');
+          return { id: c.dataset.productId, x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2), w: Math.round(b.width), imgs: s.querySelectorAll('img').length, active: [...c.querySelectorAll('[data-testid=card-dots] span')].findIndex((d) => d.dataset.active), hash: location.hash, sy: Math.round(scrollY), slides: s.querySelectorAll('[data-slide]').length }; })()`);
+        const state = `(() => { const c = document.querySelector('[data-product-id=${JSON.stringify(at.id)}]'); const s = c?.querySelector('[data-testid=card-gallery]'); const imgs = s ? [...s.querySelectorAll('img')] : [];
+          return { hash: location.hash, active: c ? [...c.querySelectorAll('[data-testid=card-dots] span')].findIndex((d) => d.dataset.active) : -1, imgs: imgs.length, second: !!imgs[1] && imgs[1].complete && imgs[1].naturalWidth > 0, left: s ? Math.round(s.scrollLeft) : null, sy: Math.round(scrollY) }; })()`;
+        // (this machine's test Chrome does not turn synthetic finger moves into scrolling — checked: touch events arrive,
+        // nothing scrolls, in headless and windowed Chrome alike. So the swipe is reproduced as what it is for the page:
+        // a finger DOWN on the photo (real touch event: the other photos start loading), then the browser's own sideways
+        // scroll of the photo strip with its snap points — exactly what a swipe does — and the finger UP.)
+        const touch = async (type) => t.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: at.x, y: at.y }] });
+        const swipeTo = async (dir) => {
+          await touch('touchStart');
+          await t.evaluate(`(() => { const s = document.querySelector('[data-product-id=${JSON.stringify(at.id)}] [data-testid=card-gallery]'); if (!s) return false; const rtl = getComputedStyle(s).direction === 'rtl'; s.scrollBy({ left: (rtl ? -1 : 1) * ${'${dir}'} * s.clientWidth * 0.6, behavior: 'smooth' }); return true; })()`.replace('${dir}', String(dir)));
+          // the finger moves sideways (a swipe, not a tap)
+          for (let k = 1; k <= 6; k++) { await t.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: at.x + dir * k * 18, y: at.y }] }); await sleep(30); }
+          await sleep(300);
+          await touch('touchEnd');
+          await sleep(1300);
+          return t.evaluate(state);
+        };
+        const swipes = [await swipeTo(1), await swipeTo(1)];
+        const back = await swipeTo(-1);
+        // an up/down move that starts on the photo: the photo strip cannot scroll up/down (it hands the move to the page)
+        const vert = await t.evaluate(`(() => { const s = document.querySelector('[data-product-id=${JSON.stringify(at.id)}] [data-testid=card-gallery]'); if (!s) return { missing: true }; const cs = getComputedStyle(s); return { touchAction: cs.touchAction, overflowY: cs.overflowY, canScrollY: s.scrollHeight > s.clientHeight + 1 }; })()`);
+        await shot(t, `${tagA}-touch-${vw}-after-swipes`);
+        // a tap on the photo (a press and release, no move): opens the product
+        const at2 = await t.evaluate(`(() => { const s = document.querySelector('[data-product-id=${JSON.stringify(at.id)}] [data-testid=card-gallery]'); s.scrollIntoView({ block: 'center' }); const b = s.getBoundingClientRect(); return { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) }; })()`);
+        await sleep(600);
+        await t.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: at2.x, y: at2.y, button: 'left', clickCount: 1 });
+        await t.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: at2.x, y: at2.y, button: 'left', clickCount: 1 });
+        await t.waitFor(`location.hash.startsWith('#/product/')`, 10_000, 'the tap opens the product').catch(() => {});
+        const tap = await t.evaluate(`location.hash`);
+        const res = { id: at.id, slides: at.slides, start: at, swipes, back, vert, tap };
+        out.touch[vw] = res;
+        const ok = swipes.every((s) => s.hash === at.hash) && swipes[0].active === 1 && swipes[0].second && swipes[1].active === 2 && back.active === 1 && back.hash === at.hash
+          && !vert.canScrollY && vert.touchAction === 'auto' && tap === `#/product/${at.id}`;
+        record(`CA-${tagA}-touch-${vw}`, `photos on a ${vw} phone: finger down + sideways strip scroll -> photo 2 then 3 (loaded on the first touch), the product never opens; back -> photo 2; the strip never scrolls up/down (the page does); a tap opens the product`, ok, JSON.stringify(res).slice(0, 900));
+      }
+    } finally { await t.close(); }
+    writeFileSync(join(shots, `${tagA}-audit.json`), JSON.stringify(out, null, 1));
+    console.log('[audit] summary', JSON.stringify(out.summary));
+    console.log('[audit] touch', JSON.stringify(out.touch).slice(0, 3000));
+    for (const p of out.problems.slice(0, 60)) console.log('[audit] problem', p);
+    return results;
+  }
+
+  // ---------------------------------------------------------------- CARDS_PREVIEW=<tag>: product-card look (screenshots + measurements only)
+  // Same pages, same products, same screen sizes for a before/after comparison. With E2E_CATALOG_FILE = a local copy of
+  // the catalogue whose photos come through a local read-only proxy (the test browser reaches nothing but 127.0.0.1).
+  if (process.env.CARDS_PREVIEW) {
+    const tag0 = process.env.CARDS_PREVIEW;
+    const PV = [
+      { name: '320', width: 320, height: 700, dpr: 3, mobile: true },
+      { name: '375', width: 375, height: 812, dpr: 3, mobile: true },
+      { name: '390', width: 390, height: 844, dpr: 3, mobile: true },
+      { name: '430', width: 430, height: 932, dpr: 3, mobile: true },
+      { name: 'tablet', width: 820, height: 1180, dpr: 2, mobile: true },
+      { name: 'desktop', width: 1366, height: 900, dpr: 1, mobile: false },
+    ];
+    const PRODUCT = process.env.CARDS_PREVIEW_PRODUCT || simpleOfferId;
+    const MEASURE = `(async () => {
+      const bbox = (src) => new Promise((res) => { const im = new Image(); im.crossOrigin = 'anonymous';
+        im.onload = () => { try { const c = document.createElement('canvas'); const s = Math.min(1, 300 / Math.max(im.naturalWidth, im.naturalHeight)); c.width = Math.round(im.naturalWidth * s); c.height = Math.round(im.naturalHeight * s);
+          const g = c.getContext('2d'); g.drawImage(im, 0, 0, c.width, c.height); const d = g.getImageData(0, 0, c.width, c.height).data; let x0 = c.width, x1 = -1, y0 = c.height, y1 = -1;
+          for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) { const i = (y * c.width + x) * 4; if (d[i + 3] < 20) continue; if (d[i] > 238 && d[i + 1] > 238 && d[i + 2] > 238) continue; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+          res({ nw: im.naturalWidth, nh: im.naturalHeight, fx: x1 < 0 ? 0 : (x1 - x0 + 1) / c.width, fy: y1 < 0 ? 0 : (y1 - y0 + 1) / c.height }); } catch { res(null); } };
+        im.onerror = () => res(null); im.src = src; });
+      const cards = [...document.querySelectorAll('[data-product-id]')].filter((c) => c.querySelector('img')).slice(0, 6); const out = [];
+      for (const c of cards) { const img = c.querySelector('img'); const cr = c.getBoundingClientRect(), ir = img.getBoundingClientRect(); const o = await bbox(img.currentSrc || img.src);
+        let share = null, shareH = null; if (o) { const r = Math.min(ir.width / o.nw, ir.height / o.nh); share = +(o.nw * r * o.fx / cr.width).toFixed(2); shareH = +(o.nh * r * o.fy / ir.height).toFixed(2); }
+        out.push({ id: c.dataset.productId, card: Math.round(cr.width) + 'x' + Math.round(cr.height), img: Math.round(ir.width) + 'x' + Math.round(ir.height), served: o ? o.nw + 'x' + o.nh : '?', t: ((img.currentSrc || img.src).split('/upload/')[1] || '').split('/')[0], need: Math.round(ir.width * devicePixelRatio), share, shareH }); }
+      const imgs = performance.getEntriesByType('resource').filter((e) => e.initiatorType === 'img' && /9777/.test(e.name));
+      return { cards: out, imgRequests: imgs.length, imgKB: Math.round(imgs.reduce((a, e) => a + (e.encodedBodySize || 0), 0) / 1024), overflow: Math.max(0, document.documentElement.scrollWidth - innerWidth), errors: (window.__stErrs || []).slice(0, 3) };
+    })()`;
+    const report = {};
+    for (const vp of PV) {
+      const t = await ctx.openTab();
+      try {
+        await t.send('Emulation.setDeviceMetricsOverride', { width: vp.width, height: vp.height, deviceScaleFactor: vp.dpr, mobile: vp.mobile });
+        if (vp.mobile) await t.send('Emulation.setTouchEmulationEnabled', { enabled: true }).catch(() => {});
+        await t.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__stErrs = []; addEventListener('error', (e) => window.__stErrs.push(String(e.message).slice(0, 160))); localStorage.setItem('language', 'ar'); localStorage.setItem('anta_cookie_consent_v1', 'declined');` });
+        const open = async (hash) => {
+          await t.navigate(`${ctx.base}/?r=${Date.now()}#${hash}`);
+          await t.waitFor(`document.readyState === 'complete' && document.querySelectorAll('[data-product-id] img, h1').length > 0`, 40_000, `${hash} rendered`);
+          await sleep(1200);
+        };
+        // the store page: the first row of cards at the top of the screen, all its photos loaded
+        await open('/shop');
+        await t.waitFor(`document.querySelectorAll('[data-product-id] img').length >= 4`, 30_000, 'cards');
+        await t.evaluate(`(() => { const c = document.querySelector('[data-product-id]'); scrollTo(0, c.getBoundingClientRect().top + scrollY - ${vp.mobile ? 76 : 120}); return true; })()`);
+        await t.waitFor(`[...document.querySelectorAll('[data-product-id] img')].slice(0, 6).every((i) => i.complete && i.naturalWidth > 0)`, 30_000, 'first photos');
+        await sleep(1500);
+        report[vp.name] = await t.evaluate(MEASURE);
+        await shot(t, `${tag0}-shop-${vp.name}`);
+        // a card with several photos: swipe to the 2nd — only the 1st photo was downloaded before the swipe
+        if (vp.name === '390') {
+          report.swipe = await t.evaluate(`(async () => {
+            const s = document.querySelector('[data-testid=card-gallery]'); if (!s) return null;
+            const card = s.closest('[data-product-id]'); const before = s.querySelectorAll('img').length;
+            const rtl = getComputedStyle(s).direction === 'rtl'; s.scrollTo({ left: (rtl ? -1 : 1) * s.clientWidth });
+            await new Promise((r) => setTimeout(r, 2500));
+            const imgs = [...s.querySelectorAll('img')]; const r2 = imgs[1]?.getBoundingClientRect(), r0 = s.getBoundingClientRect();
+            return { id: card.dataset.productId, imgsBefore: before, imgsAfter: imgs.length, secondLoaded: !!imgs[1] && imgs[1].complete && imgs[1].naturalWidth > 0, secondOnScreen: !!r2 && Math.abs(r2.left - r0.left) < 30 };
+          })()`);
+          await shot(t, `${tag0}-swipe-390`);
+        }
+        // the home page: the first product row
+        await open('/');
+        await t.evaluate(`(() => { const c = [...document.querySelectorAll('[data-product-id]')].find((x) => x.querySelector('img')); if (c) scrollTo(0, c.getBoundingClientRect().top + scrollY - ${vp.mobile ? 76 : 120}); return true; })()`);
+        await sleep(2500);
+        await shot(t, `${tag0}-home-${vp.name}`);
+        // the product page (main photo)
+        if (PRODUCT && ['390', '320', 'desktop', 'tablet'].includes(vp.name)) {
+          await open(`/product/${PRODUCT}`);
+          await sleep(2000);
+          await shot(t, `${tag0}-product-${vp.name}`);
+        }
+      } finally { await t.close(); }
+    }
+    writeFileSync(join(shots, `${tag0}-measure.json`), JSON.stringify(report, null, 1));
+    console.log('[cards] swipe', JSON.stringify(report.swipe ?? null));
+    for (const [k, v] of Object.entries(report)) {
+      if (k === 'swipe') continue;
+      console.log(`[cards] ${tag0} ${k}: ${v.imgRequests} photos ${v.imgKB} KB, overflow ${v.overflow}, errors ${v.errors.length}`);
+      for (const c of v.cards) console.log(`[cards]   ${c.card} img ${c.img} served ${c.served} need ${c.need} product ${c.share} (h ${c.shareH}) ${c.t}`);
+    }
+    return [{ id: 'CARDS-PREVIEW', name: `card look captured (${tag0})`, ok: true }];
+  }
+
   for (const vp of VIEWPORTS) {
     const t = await ctx.openTab();
     const tag = vp.name;

@@ -285,6 +285,9 @@ const Shop: React.FC = () => {
   const totalPages = Math.max(1, Math.ceil(filteredProducts.length / ITEMS_PER_PAGE));
 
   useEffect(() => {
+    // only once the catalogue is in: a direct link to page N (…#/shop?page=3, shared or reloaded) was sent back to page 1
+    // because the still-empty list of the first render has a single page
+    if (isLoading || !products?.length) return;
     if (currentPage > totalPages) {
       setCurrentPage(totalPages);
       setSearchParams((prev) => {
@@ -294,7 +297,7 @@ const Shop: React.FC = () => {
         return next;
       });
     }
-  }, [currentPage, totalPages, setSearchParams]);
+  }, [currentPage, totalPages, setSearchParams, isLoading, products?.length]);
 
   const paginatedProducts = useMemo(() => {
     const start = (currentPage - 1) * ITEMS_PER_PAGE;

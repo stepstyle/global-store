@@ -60,8 +60,11 @@ const INSPECT = `(() => {
   window.scrollTo(0, 0);
   const vis = (r) => r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < window.innerHeight;
   // floating = a small fixed button (not a full-width sticky bar such as the checkout's bottom action, which is intended)
-  const floats = [...document.querySelectorAll('button, a')].filter((el) => { const cs = getComputedStyle(el); const p = el.closest('[style*="position: fixed"], .fixed') || (cs.position === 'fixed' ? el : null); const r = el.getBoundingClientRect(); return p && r.height < 90 && r.width < window.innerWidth * 0.6 && vis(r) && !el.closest('header, nav, [role=dialog]'); });
-  const controls = [...document.querySelectorAll('button, a[href], input, select, textarea')].filter((el) => !floats.some((f) => f === el || f.contains(el) || el.contains(f)) && !el.closest('.fixed, header, nav, [role=dialog]') && vis(el.getBoundingClientRect()));
+  // fixed = the element or an ancestor is position:fixed as the browser computes it (a responsive class such as
+  // md:fixed is fixed only from that width, so the class name alone is not enough)
+  const inFixed = (el) => { for (let n = el; n && n !== document.body; n = n.parentElement) if (getComputedStyle(n).position === 'fixed') return true; return false; };
+  const floats = [...document.querySelectorAll('button, a')].filter((el) => { const r = el.getBoundingClientRect(); return inFixed(el) && r.height < 90 && r.width < window.innerWidth * 0.6 && vis(r) && !el.closest('header, nav, [role=dialog]'); });
+  const controls = [...document.querySelectorAll('button, a[href], input, select, textarea')].filter((el) => !floats.some((f) => f === el || f.contains(el) || el.contains(f)) && !inFixed(el) && !el.closest('header, nav, [role=dialog]') && vis(el.getBoundingClientRect()));
   const hit = (a, b) => a.left < b.right - 2 && a.right > b.left + 2 && a.top < b.bottom - 2 && a.bottom > b.top + 2;
   const covered = []; const coveredLinks = [];
   for (const f of floats) {

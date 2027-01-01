@@ -2,17 +2,18 @@
 @tailwind components;
 @tailwind utilities;
 
-/* phones/small tablets: the cookie bar spans the bottom edge -> the assistant button sits above it while it is shown
-   (from md the bar is a card on the start side and the button on the end side: no overlap) */
+/* cookie notice (CookieBanner.tsx): first ask = IN the page under the header on every screen (nothing floats).
+   Reopened from the footer link = docked to the bottom (data-placement="docked"; html[data-cookie-bar] only then):
+   on phones a full-width bar, from md a card on the start side. */
+/* product page on phones / tablets: the fixed buy bar (price + «أضف للسلة») stays visible — a docked cookie bar and the
+   assistant button sit ABOVE it instead of covering it (ProductDetails.tsx MobileBuyBar) */
 @media (max-width: 767.98px) {
   html[data-cookie-bar] [data-testid="assistant-open"] { bottom: 5.25rem; }
 }
-/* product page on phones / tablets: the fixed buy bar (price + «أضف للسلة») stays visible — the cookie bar and the
-   assistant button sit ABOVE it instead of covering it (ProductDetails.tsx MobileBuyBar) */
 @media (max-width: 1023.98px) {
-  html[data-product-bar] [data-testid="cookie-bar"] { bottom: 4.75rem; }
-  html[data-product-bar] [data-testid="assistant-open"] { bottom: 5.5rem; }
+  html[data-product-bar] [data-testid="cookie-bar"][data-placement="docked"] { bottom: 4.75rem; }
   html[data-product-bar][data-cookie-bar] [data-testid="assistant-open"] { bottom: 10.5rem; }
+  html[data-product-bar] [data-testid="assistant-open"] { bottom: 5.5rem; }
 }
 
 /* ============================================================
